@@ -5,6 +5,7 @@ profile inspection, and email verification with brute-force rate limiting.
 """
 
 import secrets
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db
@@ -35,18 +36,59 @@ REFRESH_COOKIE = "refresh_token"
 CSRF_COOKIE = "csrf_token"
 
 
-def _set_session_cookies(response: Response, tokens: TokenResponse) -> None:
+def _cookie_security_attributes() -> tuple[bool, Literal["lax", "none"]]:
     secure = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
-    same_site = "none" if secure else "lax"
-    response.set_cookie(ACCESS_COOKIE, tokens.access_token, httponly=True, secure=secure, samesite=same_site,
-                        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
+    return secure, "none" if secure else "lax"
+
+
+def _csrf_token_or_new(value: str | None) -> str:
+    if (
+        value
+        and len(value) == 43
+        and value.isascii()
+        and value.replace("-", "").replace("_", "").isalnum()
+    ):
+        return value
+    return secrets.token_urlsafe(32)
+
+
+def _set_session_cookies(
+    response: Response,
+    tokens: TokenResponse,
+    csrf_token: str | None = None,
+) -> None:
+    secure, same_site = _cookie_security_attributes()
+    response.set_cookie(
+        ACCESS_COOKIE,
+        tokens.access_token,
+        httponly=True,
+        secure=secure,
+        samesite=same_site,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
     if tokens.refresh_token:
-        response.set_cookie(REFRESH_COOKIE, tokens.refresh_token, httponly=True, secure=secure, samesite=same_site,
-                            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path=f"{settings.API_V1_PREFIX}/auth")
-    csrf = secrets.token_urlsafe(32)
-    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, secure=secure, samesite=same_site,
-                        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path="/")
+        response.set_cookie(
+            REFRESH_COOKIE,
+            tokens.refresh_token,
+            httponly=True,
+            secure=secure,
+            samesite=same_site,
+            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+            path=f"{settings.API_V1_PREFIX}/auth",
+        )
+    csrf = _csrf_token_or_new(csrf_token)
+    response.set_cookie(
+        CSRF_COOKIE,
+        csrf,
+        httponly=False,
+        secure=secure,
+        samesite=same_site,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path="/",
+    )
     response.headers["X-CSRF-Token"] = csrf
+    response.headers["Cache-Control"] = "no-store"
     # Never return bearer credentials in JSON. The remaining identity fields are
     # used by the clients to render the signed-in account state.
     tokens.access_token = None
@@ -81,6 +123,27 @@ async def register_user(
     )
 
 
+@router.get("/csrf", status_code=status.HTTP_204_NO_CONTENT, include_in_schema=False)
+async def get_csrf_token(request: Request, response: Response) -> None:
+    """Issue a readable API-host CSRF cookie to an explicitly allowed frontend."""
+    if request.headers.get("origin") not in settings.BACKEND_CORS_ORIGINS:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token origin is not allowed.")
+
+    csrf = _csrf_token_or_new(request.cookies.get(CSRF_COOKIE))
+    secure, same_site = _cookie_security_attributes()
+    response.set_cookie(
+        CSRF_COOKIE,
+        csrf,
+        httponly=False,
+        secure=secure,
+        samesite=same_site,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path="/",
+    )
+    response.headers["X-CSRF-Token"] = csrf
+    response.headers["Cache-Control"] = "no-store"
+
+
 @router.post(
     "/login",
     response_model=APIResponse[TokenResponse],
@@ -89,6 +152,7 @@ async def register_user(
 )
 async def login_user(
     req: LoginRequest,
+    request: Request,
     response: Response = None,
     session: AsyncSession = Depends(get_db),
 ):
@@ -96,7 +160,7 @@ async def login_user(
     auth_service = AuthService(session)
     token_response = await auth_service.authenticate(req)
     response = response or Response()
-    _set_session_cookies(response, token_response)
+    _set_session_cookies(response, token_response, request.cookies.get(CSRF_COOKIE))
 
     return APIResponse(
         success=True,
@@ -122,7 +186,7 @@ async def refresh_access_token(
     if not refresh_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session is missing.")
     token_response = await auth_service.refresh_access_token(refresh_token)
-    _set_session_cookies(response, token_response)
+    _set_session_cookies(response, token_response, request.cookies.get(CSRF_COOKIE))
 
     return APIResponse(
         success=True,
@@ -138,11 +202,16 @@ async def refresh_access_token(
 )
 async def logout_user(response: Response):
     """Clears the browser's server-issued session cookies."""
-    secure = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
-    same_site = "none" if secure else "lax"
-    response.delete_cookie(ACCESS_COOKIE, path="/", secure=secure, httponly=True, samesite=same_site)
-    response.delete_cookie(REFRESH_COOKIE, path=f"{settings.API_V1_PREFIX}/auth", secure=secure, httponly=True, samesite=same_site)
-    response.delete_cookie(CSRF_COOKIE, path="/", secure=secure, httponly=False, samesite=same_site)
+    secure, same_site = _cookie_security_attributes()
+    response.delete_cookie(ACCESS_COOKIE, path="/", httponly=True, secure=secure, samesite=same_site)
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=f"{settings.API_V1_PREFIX}/auth",
+        httponly=True,
+        secure=secure,
+        samesite=same_site,
+    )
+    response.delete_cookie(CSRF_COOKIE, path="/", httponly=False, secure=secure, samesite=same_site)
     return APIResponse(
         success=True,
         message="Session terminated successfully.",
@@ -263,6 +332,7 @@ async def get_invitation_info(
 )
 async def accept_administrator_invitation(
     req: AcceptInvitationRequest,
+    request: Request,
     response: Response = None,
     current_user: User | None = Depends(get_optional_current_user),
     session: AsyncSession = Depends(get_db),
@@ -320,7 +390,7 @@ async def accept_administrator_invitation(
     )
 
     response = response or Response()
-    _set_session_cookies(response, token_response)
+    _set_session_cookies(response, token_response, request.cookies.get(CSRF_COOKIE))
 
     return APIResponse(
         success=True,

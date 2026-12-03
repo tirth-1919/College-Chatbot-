@@ -32,9 +32,21 @@ function isAuthEndpoint(endpoint: string): boolean {
   return path === "/auth/login" || path === "/auth/register" || path === "/auth/refresh";
 }
 
-function readCsrfToken(): string {
-  const cookie = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length);
-  return cookie || "";
+function isCsrfExemptEndpoint(endpoint: string): boolean {
+  const path = endpoint.split("?")[0];
+  return path === "/auth/login" || path === "/auth/register";
+}
+
+async function getCsrfToken(): Promise<string> {
+  const response = await fetch(`${getApiBase()}/auth/csrf`, {
+    method: "GET",
+    credentials: "include",
+  });
+  const token = response.headers.get("X-CSRF-Token");
+  if (!response.ok || !token) {
+    throw new Error("Unable to initialize CSRF protection. Please retry the request.");
+  }
+  return token;
 }
 
 async function refreshAccessToken(): Promise<boolean> {
@@ -44,12 +56,13 @@ async function refreshAccessToken(): Promise<boolean> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
+        const csrf = await getCsrfToken();
         const response = await fetch(`${getApiBase()}/auth/refresh`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Request-ID": createRequestId(),
-            "X-CSRF-Token": readCsrfToken(),
+            "X-CSRF-Token": csrf,
           },
           credentials: "include",
         });
@@ -104,13 +117,12 @@ export async function apiRequest<T>(
 }> {
   const collegeId = typeof window !== "undefined" ? localStorage.getItem("selected_college_id") : null;
   const publicAuthEndpoint = isAuthEndpoint(endpoint);
+  const method = (options.method || "GET").toUpperCase();
 
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
   headers.delete("Authorization");
-  const csrf = typeof document !== "undefined" ? readCsrfToken() : "";
-  if (csrf && !["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrf);
   if (collegeId && !headers.has("X-College-ID")) {
     headers.set("X-College-ID", collegeId);
   }
@@ -131,6 +143,9 @@ export async function apiRequest<T>(
   }
 
   try {
+    if (!["GET", "HEAD", "OPTIONS"].includes(method) && !isCsrfExemptEndpoint(endpoint)) {
+      headers.set("X-CSRF-Token", await getCsrfToken());
+    }
     const requestOptions: RequestInit = {
       ...options,
       headers,
@@ -140,6 +155,7 @@ export async function apiRequest<T>(
     if (res.status === 401 && !publicAuthEndpoint && localStorage.getItem("auth_session_active")) {
       const refreshed = await refreshAccessToken();
       if (refreshed) {
+        headers.set("X-CSRF-Token", await getCsrfToken());
         res = await fetch(`${getApiBase()}${endpoint}`, requestOptions);
       }
     }

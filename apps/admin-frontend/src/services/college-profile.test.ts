@@ -5,7 +5,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const mockFetch = vi.fn();
-vi.stubGlobal("fetch", mockFetch);
+vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+  if (String(input).endsWith("/auth/csrf")) {
+    return Promise.resolve({
+      ok: true,
+      status: 204,
+      headers: new Headers({ "X-CSRF-Token": "test-csrf-token" }),
+    } as Response);
+  }
+  return mockFetch(input, init);
+});
 
 const mockStorage: Record<string, string> = {
   admin_session_active: "1",

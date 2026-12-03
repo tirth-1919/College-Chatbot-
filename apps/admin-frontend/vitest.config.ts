@@ -8,6 +8,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      "@/lib/auth-session": resolve(__dirname, "../user-frontend/src/lib/auth-session.ts"),
       "@": resolve(__dirname, "./src"),
     },
   },

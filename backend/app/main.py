@@ -53,10 +53,26 @@ app = FastAPI(
 
 @app.middleware("http")
 async def cookie_session_csrf_guard(request: Request, call_next):
-    """Require same-origin intent for unsafe requests authenticated by cookies."""
+    """Protect cookie-authenticated mutations and authentication endpoints from CSRF."""
+    if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
+        return await call_next(request)
+
     has_session_cookie = request.cookies.get("access_token") or request.cookies.get("refresh_token")
-    if has_session_cookie and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
-        origin = request.headers.get("origin")
+    origin = request.headers.get("origin")
+    authentication_start = request.url.path in {
+        f"{settings.API_V1_PREFIX}/auth/login",
+        f"{settings.API_V1_PREFIX}/auth/register",
+    }
+    if authentication_start:
+        if origin not in settings.BACKEND_CORS_ORIGINS:
+            return JSONResponse(status_code=403, content={"detail": "CSRF validation failed."})
+        return await call_next(request)
+
+    csrf_protected_auth_endpoint = request.url.path in {
+        f"{settings.API_V1_PREFIX}/auth/refresh",
+        f"{settings.API_V1_PREFIX}/auth/logout",
+    }
+    if has_session_cookie or csrf_protected_auth_endpoint:
         csrf_cookie = request.cookies.get("csrf_token", "")
         csrf_header = request.headers.get("x-csrf-token", "")
         if origin not in settings.BACKEND_CORS_ORIGINS or not csrf_cookie or not hmac.compare_digest(csrf_cookie, csrf_header):

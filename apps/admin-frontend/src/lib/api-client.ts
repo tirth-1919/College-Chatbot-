@@ -20,12 +20,29 @@ export function resolveApiAssetUrl(value?: string | null): string | undefined {
 
 let refreshInFlight: Promise<string | null> | null = null;
 
+function isCsrfExemptEndpoint(endpoint: string): boolean {
+  const path = endpoint.split("?")[0];
+  return path === "/auth/login" || path === "/auth/register";
+}
+
+async function getCsrfToken(): Promise<string> {
+  const response = await fetch(`${getApiBase()}/auth/csrf`, {
+    method: "GET",
+    credentials: "include",
+  });
+  const token = response.headers.get("X-CSRF-Token");
+  if (!response.ok || !token) {
+    throw new Error("Unable to initialize CSRF protection. Please retry the request.");
+  }
+  return token;
+}
+
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
     try {
-      const csrf = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length) || "";
+      const csrf = await getCsrfToken();
       const response = await fetch(`${getApiBase()}/auth/refresh`, {
         method: "POST",
         credentials: "include",
@@ -176,9 +193,7 @@ async function rawAdminApiRequest<T>(
     headers.set("X-College-ID", collegeId);
   }
 
-  const csrf = typeof document !== "undefined" ? document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length) || "" : "";
-  if (csrf && !["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrf);
-  const isAuthExchange = endpoint === "/auth/login" || endpoint === "/auth/refresh";
+  const isAuthExchange = ["/auth/login", "/auth/register", "/auth/refresh"].includes(endpoint.split("?")[0]);
   const makeRequest = () => {
     const requestHeaders = new Headers(headers);
     requestHeaders.delete("Authorization");
@@ -186,10 +201,14 @@ async function rawAdminApiRequest<T>(
   };
 
   try {
+    if (!["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase()) && !isCsrfExemptEndpoint(endpoint)) {
+      headers.set("X-CSRF-Token", await getCsrfToken());
+    }
     let res = await makeRequest();
     if (res.status === 401 && token && !isAuthExchange && typeof window !== "undefined") {
       const refreshedToken = await refreshAccessToken();
       if (refreshedToken) {
+        headers.set("X-CSRF-Token", await getCsrfToken());
         res = await makeRequest();
       } else if (localStorage.getItem("admin_session_active") === token) {
         // Do not let a delayed request from an older tab erase a newer login.

@@ -12,7 +12,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // Mock the fetch global before any module is imported that depends on it.
 // ---------------------------------------------------------------------------
 const mockFetch = vi.fn();
-vi.stubGlobal("fetch", mockFetch);
+vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+  if (String(input).endsWith("/auth/csrf")) {
+    return Promise.resolve({
+      ok: true,
+      status: 204,
+      headers: new Headers({ "X-CSRF-Token": "test-csrf-token" }),
+    } as Response);
+  }
+  return mockFetch(input, init);
+});
 
 // Stub localStorage so adminApiRequest can read the auth token.
 const mockStorage: Record<string, string> = {
