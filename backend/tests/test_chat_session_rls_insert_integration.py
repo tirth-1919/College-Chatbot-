@@ -1,14 +1,19 @@
 """Verify chat-session INSERT RLS with the isolated application database role."""
 
 import hashlib
+import logging
 import uuid
 
+import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import delete, event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.database.connection import async_engine
+from app.main import app
+from app.models.chat import ChatSession
+from app.repositories.chat_repository import ChatRepository
 from app.database.session import (
     AsyncSessionFactory,
     set_chat_visitor_token,
@@ -26,6 +31,88 @@ from tests.config import (
 
 AIT_ID = uuid.UUID(AIT_COLLEGE_ID)
 RCTI_ID = uuid.UUID(RCTI_COLLEGE_ID)
+
+
+@pytest.mark.asyncio
+async def test_anonymous_http_creation_keeps_context_on_flush_connection(
+    caplog,
+    quiet_sql_logging,
+):
+    assert verify_safety_guard().get("status") == "SAFE"
+    assert async_engine.sync_engine.hide_parameters
+    caplog.set_level(logging.INFO, logger="college_chatbot.repositories.chat")
+    connection_locations = {}
+
+    def record_statement_connection(
+        connection, cursor, statement, parameters, context, executemany
+    ):
+        location = (
+            id(connection.connection.driver_connection),
+            id(connection.get_transaction()),
+        )
+        normalized_statement = statement.lower()
+        if "chat_session_rls_context_checkpoint" in normalized_statement:
+            connection_locations["checkpoint"] = location
+        elif (
+            normalized_statement.lstrip().startswith("insert")
+            and "chat_sessions" in normalized_statement
+        ):
+            connection_locations["insert"] = location
+
+    event.listen(
+        async_engine.sync_engine,
+        "before_cursor_execute",
+        record_statement_connection,
+    )
+    created_session_id = None
+    visitor_token = None
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat/sessions",
+                headers={"X-College-ID": str(AIT_ID)},
+                json={
+                    "college_id": str(AIT_ID),
+                    "session_title": "RLS transaction integration test",
+                    "language": "en",
+                },
+            )
+
+        assert response.status_code == 201
+        response_data = response.json()["data"]
+        created_session_id = uuid.UUID(response_data["id"])
+        visitor_token = response_data["visitor_token"]
+        assert connection_locations["checkpoint"] == connection_locations["insert"]
+        assert (
+            "tenant_context=VALID "
+            f"resolved_tenant_id={AIT_ID} "
+            "visitor_context=PRESENT visitor_hash=MATCH"
+        ) in caplog.text
+        assert visitor_token not in caplog.text
+        assert hashlib.sha256(visitor_token.encode("utf-8")).hexdigest() not in caplog.text
+    finally:
+        event.remove(
+            async_engine.sync_engine,
+            "before_cursor_execute",
+            record_statement_connection,
+        )
+        if created_session_id is not None and visitor_token is not None:
+            async with AsyncSessionFactory() as cleanup_session:
+                await set_rls_context(
+                    cleanup_session,
+                    college_id=AIT_ID,
+                    user_id=None,
+                    is_super_admin=False,
+                )
+                await set_chat_visitor_token(cleanup_session, visitor_token)
+                await cleanup_session.execute(
+                    delete(ChatSession).where(ChatSession.id == created_session_id)
+                )
+                await cleanup_session.commit()
 
 
 @pytest.fixture
@@ -178,6 +265,44 @@ async def test_anonymous_insert_is_rejected_when_visitor_token_context_is_missin
             visitor_token=visitor_token,
             set_visitor_token_context=False,
         )
+
+
+@pytest.mark.asyncio
+async def test_rejected_insert_logs_only_safe_context_checkpoint(quiet_sql_logging, caplog):
+    visitor_token = "isolated-visitor-token-" + uuid.uuid4().hex
+    visitor_hash = hashlib.sha256(visitor_token.encode("utf-8")).hexdigest()
+    caplog.set_level(logging.INFO, logger="college_chatbot.repositories.chat")
+
+    async with AsyncSessionFactory() as session:
+        try:
+            await session.execute(
+                text(
+                    "SELECT set_config("
+                    "'app.chat_visitor_token', :visitor_token, true)"
+                ),
+                {"visitor_token": visitor_token},
+            )
+            chat_session = ChatSession(
+                id=uuid.uuid4(),
+                college_id=AIT_ID,
+                user_id=None,
+                visitor_token_hash=visitor_hash,
+                session_title="RLS checkpoint test",
+                language="en",
+                is_active=True,
+            )
+
+            with pytest.raises(DBAPIError, match="row-level security"):
+                await ChatRepository(session).create_session(chat_session)
+        finally:
+            await session.rollback()
+
+    assert (
+        "tenant_context=INVALID resolved_tenant_id=null "
+        "visitor_context=PRESENT visitor_hash=MATCH"
+    ) in caplog.text
+    assert visitor_token not in caplog.text
+    assert visitor_hash not in caplog.text
 
 
 @pytest.mark.asyncio

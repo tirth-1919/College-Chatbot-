@@ -38,6 +38,7 @@ try:
         async_engine: AsyncEngine = create_async_engine(
             settings.DATABASE_APP_ROLE_URL,
             echo=settings.DEBUG,
+            hide_parameters=True,
             poolclass=NullPool,
             pool_pre_ping=True,
         )
@@ -45,6 +46,7 @@ try:
         async_engine = create_async_engine(
             settings.DATABASE_APP_ROLE_URL,
             echo=settings.DEBUG,
+            hide_parameters=True,
             pool_size=10,
             max_overflow=20,
             pool_pre_ping=True,

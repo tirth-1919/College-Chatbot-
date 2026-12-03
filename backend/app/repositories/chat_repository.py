@@ -3,16 +3,19 @@
 Encapsulates data access logic for ChatSession, ChatMessage, and Feedback entities.
 """
 
+import logging
 import uuid
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.chat import ChatSession, ChatMessage, SavedChatAnswer
 from app.models.feedback_support import Feedback
 from app.models.knowledge import KnowledgeChunk, UnansweredQuestionOccurrence
+
+logger = logging.getLogger("college_chatbot.repositories.chat")
 
 
 class ChatRepository:
@@ -23,6 +26,53 @@ class ChatRepository:
 
     async def create_session(self, chat_session: ChatSession) -> ChatSession:
         """Persists a new conversational session."""
+        checkpoint = (
+            await self.session.execute(
+                text(
+                    """
+                    /* chat_session_rls_context_checkpoint */
+                    SELECT
+                        public.current_app_tenant() AS resolved_tenant_id,
+                        public.current_app_user_id() AS resolved_user_id,
+                        NULLIF(
+                            current_setting('app.chat_visitor_token', true),
+                            ''
+                        ) IS NOT NULL AS visitor_context_present,
+                        CASE
+                            WHEN :visitor_token_hash = '' THEN
+                                NULLIF(
+                                    current_setting('app.chat_visitor_token', true),
+                                    ''
+                                ) IS NULL
+                            WHEN NULLIF(
+                                current_setting('app.chat_visitor_token', true),
+                                ''
+                            ) IS NULL THEN false
+                            ELSE public.digest(
+                                convert_to(
+                                    current_setting('app.chat_visitor_token', true),
+                                    'UTF8'
+                                ),
+                                'sha256'
+                            ) = decode(:visitor_token_hash, 'hex')
+                        END AS visitor_hash_matches
+                    """
+                ),
+                {"visitor_token_hash": chat_session.visitor_token_hash or ""},
+            )
+        ).mappings().one()
+        resolved_tenant_id = checkpoint["resolved_tenant_id"]
+        tenant_context_valid = (
+            resolved_tenant_id == chat_session.college_id
+            and checkpoint["resolved_user_id"] == chat_session.user_id
+        )
+        logger.info(
+            "tenant_context=%s resolved_tenant_id=%s visitor_context=%s visitor_hash=%s",
+            "VALID" if tenant_context_valid else "INVALID",
+            resolved_tenant_id or "null",
+            "PRESENT" if checkpoint["visitor_context_present"] else "MISSING",
+            "MATCH" if checkpoint["visitor_hash_matches"] else "MISMATCH",
+        )
         self.session.add(chat_session)
         await self.session.flush()
         return chat_session
