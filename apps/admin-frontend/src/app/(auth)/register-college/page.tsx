@@ -229,14 +229,18 @@ export default function RegisterCollegePage() {
       <div className="w-full max-w-2xl">
         {/* Header Branding */}
         <div className="text-center mb-8">
-          <div className="inline-flex h-12 w-12 rounded-2xl bg-[#6366F1]/10 border border-[#6366F1]/30 items-center justify-center text-[#6366F1] mb-3">
-            <Shield className="h-6 w-6" />
+          <div className="flex justify-center mb-3">
+            <img
+              src="/logo.png"
+              alt="AI FAQ Chat Bot"
+              className="h-20 w-auto object-contain drop-shadow"
+            />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-[#F5F5F5]">
             College Institutional Onboarding
           </h1>
           <p className="text-xs text-[#A1A1AA] mt-1 max-w-md mx-auto">
-            Apply to integrate your college with AI FAQ Colleges Chatbot for verified student assistance, official website crawling, and human-in-the-loop knowledge review.
+            Apply to integrate your college with AI FAQ Chat Bot for verified student assistance, official website crawling, and human-in-the-loop knowledge review.
           </p>
         </div>
 

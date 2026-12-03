@@ -14,7 +14,7 @@ class AIProviderConfigCreate(BaseModel):
     """Payload to add a new AI model provider config."""
 
     provider_name: str = Field(description="gemini, openai, groq, or anthropic")
-    model_name: str = Field(description="gemini-1.5-flash, text-embedding-004, gpt-4o-mini")
+    model_name: str = Field(description="Gemini generation model, gemini-embedding-001, or OpenAI-compatible model id")
     is_primary: bool = False
     is_active: bool = True
     timeout_seconds: int = 15
@@ -55,7 +55,7 @@ class AIProviderTestResponse(BaseModel):
 
     provider_name: str
     model_name: str
-    status: str  # SUCCESS or FAILED
+    status: str  # SUCCESS, FAILED, or UNAVAILABLE
     latency_ms: int
     message: str
     timestamp: datetime
@@ -97,7 +97,7 @@ class UsageAnalyticsResponse(BaseModel):
     completion_tokens: int
     average_latency_ms: float
     fallback_rate_percent: float
-    estimated_cost_usd: float
+    estimated_cost_usd: Optional[float] = None
     top_colleges: List[Dict[str, Any]] = []
 
 
@@ -123,6 +123,9 @@ class PlatformHealthResponse(BaseModel):
     redis_broker: Dict[str, Any]
     supabase_storage: Dict[str, Any]
     celery_workers: Dict[str, Any]
+    smtp: Dict[str, Any] = Field(default_factory=dict)
+    ocr: Dict[str, Any] = Field(default_factory=dict)
+    gemini: Dict[str, Any] = Field(default_factory=dict)
     timestamp: datetime
 
 
@@ -138,18 +141,18 @@ class SystemSettingsResponse(BaseModel):
     max_pdf_upload_mb: int = 50
     rate_limit_per_minute: int = 60
     maintenance_mode: bool = False
-    rag_similarity_threshold: float = 0.72
+    rag_similarity_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
 
 
 class SystemSettingsUpdate(BaseModel):
     """Payload to update global system configuration."""
 
     allow_college_registration: Optional[bool] = None
-    default_language: Optional[str] = None
-    max_pdf_upload_mb: Optional[int] = None
-    rate_limit_per_minute: Optional[int] = None
+    default_language: Optional[str] = Field(default=None, pattern=r"^(en|hi|gu)$")
+    max_pdf_upload_mb: Optional[int] = Field(default=None, ge=1, le=500)
+    rate_limit_per_minute: Optional[int] = Field(default=None, ge=1, le=10000)
     maintenance_mode: Optional[bool] = None
-    rag_similarity_threshold: Optional[float] = None
+    rag_similarity_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 # ------------------------------------------------------------------------------
@@ -167,8 +170,12 @@ class DashboardStats(BaseModel):
     total_queries: int
     total_documents: int
     ai_success_rate: float
-    storage_used_mb: float
+    storage_used_mb: Optional[float] = None
     monthly_jobs: int
+    supabase_storage_mb: Optional[float] = None
+    supabase_object_count: Optional[int] = None
+    vector_storage_mb: Optional[float] = None
+    vector_count: Optional[int] = None
 
 
 class RecentCollegeItem(BaseModel):
@@ -235,10 +242,11 @@ class CollegeAdminItem(BaseModel):
     user_email: str
     college_id: uuid.UUID
     college_name: str
-    role_in_college: str
-    is_primary: bool
-    is_active: bool
-    created_at: datetime
+    college_domain: Optional[str] = None
+    role_in_college: str = "ADMIN"
+    is_primary: bool = True
+    is_active: bool = True
+    created_at: Optional[datetime] = None
 
 
 class AssignCollegeAdminRequest(BaseModel):

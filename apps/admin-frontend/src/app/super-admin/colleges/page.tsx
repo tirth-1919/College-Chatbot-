@@ -19,8 +19,9 @@ import {
 } from "lucide-react";
 
 export default function CollegesManagementPage() {
-  const [colleges, setColleges] = useState<College[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const initialColleges = typeof window !== "undefined" ? superAdminService.getCachedColleges(true) : null;
+  const [colleges, setColleges] = useState<College[]>(initialColleges || []);
+  const [isLoading, setIsLoading] = useState(!initialColleges);
   const [filterStatus, setFilterStatus] = useState<string>("ALL");
 
   // Create college dialog state
@@ -41,9 +42,12 @@ export default function CollegesManagementPage() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"TOGGLE_ACTIVE" | "APPROVE" | "REJECT">("TOGGLE_ACTIVE");
   const [isActionLoading, setIsActionLoading] = useState(false);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
 
   const fetchColleges = async () => {
-    setIsLoading(true);
+    if (colleges.length === 0) {
+      setIsLoading(true);
+    }
     try {
       const res = await superAdminService.getColleges(true);
       if (res.success && res.data) {
@@ -109,6 +113,22 @@ export default function CollegesManagementPage() {
       console.error("Failed to execute college action:", err);
     } finally {
       setIsActionLoading(false);
+    }
+  };
+
+  const handleApproveAllColleges = async () => {
+    const pending = colleges.filter(c => c.status === "PENDING");
+    if (!pending.length) return;
+    setIsApprovingAll(true);
+    try {
+      for (const col of pending) {
+        await superAdminService.approveRegistration(col.id, "Approved from college directory bulk action");
+      }
+      fetchColleges();
+    } catch (err) {
+      console.error("Failed to approve all colleges:", err);
+    } finally {
+      setIsApprovingAll(false);
     }
   };
 
@@ -256,8 +276,19 @@ export default function CollegesManagementPage() {
             className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
             title="Refresh list"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin text-[#6366F1]" : ""}`} />
           </button>
+          {colleges.some(c => c.status === "PENDING") && (
+            <button
+              onClick={handleApproveAllColleges}
+              disabled={isApprovingAll}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20 disabled:opacity-50"
+              title="Approve all pending colleges"
+            >
+              <CheckCircle className={`h-4 w-4 ${isApprovingAll ? "animate-spin" : ""}`} />
+              <span>{isApprovingAll ? "Approving All..." : "Approve All"}</span>
+            </button>
+          )}
           <button
             onClick={() => setIsCreateOpen(true)}
             className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#6366F1] hover:bg-[#4F46E5] text-white text-xs font-medium transition shadow-md shadow-[#6366F1]/20"

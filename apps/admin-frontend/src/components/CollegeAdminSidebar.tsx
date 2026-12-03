@@ -2,8 +2,9 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useAdminAuth } from "@/hooks/use-admin-auth";
+import { prefetchAdminApi } from "@/lib/api-client";
 import {
   LayoutDashboard,
   Building2,
@@ -14,6 +15,7 @@ import {
   CheckSquare,
   Layers,
   BarChart3,
+  HelpCircle,
   LifeBuoy,
   Bell,
   ChevronLeft,
@@ -54,16 +56,46 @@ const NAV_GROUPS = [
     category: "INTELLIGENCE & SUPPORT",
     items: [
       { name: "Analytics", href: "/college-admin/analytics", icon: BarChart3 },
+      { name: "Unanswered Questions", href: "/college-admin/unanswered-questions", icon: HelpCircle },
       { name: "Student Inquiries", href: "/college-admin/support", icon: LifeBuoy },
       { name: "Notifications", href: "/college-admin/notifications", icon: Bell },
     ],
   },
 ];
 
+const COLLEGE_ADMIN_ROUTE_APIS: Record<string, string> = {
+  "/college-admin/dashboard": "/college-admin/dashboard",
+  "/college-admin/onboarding": "/college-admin/profile",
+  "/college-admin/profile": "/college-admin/profile",
+  "/college-admin/websites": "/college-admin/websites",
+  "/college-admin/crawler": "/college-admin/crawler/jobs",
+  "/college-admin/documents": "/college-admin/documents",
+  "/college-admin/knowledge": "/college-admin/knowledge?limit=100",
+  "/college-admin/reviews": "/college-admin/reviews",
+  "/college-admin/structured-data": "/college-admin/structured-data",
+  "/college-admin/academic": "/college-admin/academic/courses",
+  "/college-admin/gallery": "/college-admin/academic/images",
+  "/college-admin/analytics": "/college-admin/analytics",
+  "/college-admin/unanswered-questions": "/college-admin/unanswered-questions",
+  "/college-admin/support": "/college-admin/support",
+  "/college-admin/notifications": "/college-admin/notifications",
+};
+
 export function CollegeAdminSidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { admin, logout } = useAdminAuth();
   const [collapsed, setCollapsed] = useState(false);
+
+  const handlePrefetch = (href: string) => {
+    try {
+      router.prefetch(href);
+    } catch {}
+    const apiEndpoint = COLLEGE_ADMIN_ROUTE_APIS[href];
+    if (apiEndpoint) {
+      void prefetchAdminApi(apiEndpoint);
+    }
+  };
 
   return (
     <aside
@@ -75,13 +107,17 @@ export function CollegeAdminSidebar() {
       <div>
         <div className="h-16 px-4 border-b border-[#2A2A30] flex items-center justify-between">
           <Link href="/college-admin/dashboard" className="flex items-center gap-3 overflow-hidden">
-            <div className="h-9 w-9 min-w-9 rounded-lg bg-[#10B981] flex items-center justify-center text-white font-bold shadow-md shadow-[#10B981]/20">
-              <GraduationCap className="h-5 w-5" />
+            <div className="h-9 w-9 min-w-9 rounded-lg flex items-center justify-center">
+              <img
+                src="/logo-icon.png"
+                alt="AI FAQ Chat Bot Logo"
+                className="h-9 w-9 object-contain drop-shadow-sm"
+              />
             </div>
             {!collapsed && (
               <div>
                 <span className="font-semibold text-sm text-[#F5F5F5] tracking-tight block leading-tight">
-                  AI FAQ Colleges Chatbot <span className="text-[#10B981]">Admin</span>
+                  AI FAQ Chat Bot <span className="text-[#10B981]">Admin</span>
                 </span>
                 <span className="text-[10px] text-[#A1A1AA] uppercase tracking-wider block">
                   College Workspace
@@ -114,6 +150,9 @@ export function CollegeAdminSidebar() {
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={true}
+                    onMouseEnter={() => handlePrefetch(item.href)}
+                    onFocus={() => handlePrefetch(item.href)}
                     title={collapsed ? item.name : undefined}
                     className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition ${
                       isActive

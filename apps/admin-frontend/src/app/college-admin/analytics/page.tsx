@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { collegeAdminService } from "@/services/college-admin-service";
-import { CollegeAnalytics } from "@/types/college-admin";
+import { CollegeAnalytics, CollegeIntentAnalytics } from "@/types/college-admin";
 import { DashboardCard } from "@/components/DashboardCard";
 import {
   BarChart3,
@@ -18,6 +18,7 @@ import {
 
 export default function CollegeAnalyticsPage() {
   const [analytics, setAnalytics] = useState<CollegeAnalytics | null>(null);
+  const [intentAnalytics, setIntentAnalytics] = useState<CollegeIntentAnalytics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [timeRange, setTimeRange] = useState("30D");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -25,13 +26,29 @@ export default function CollegeAnalyticsPage() {
   const fetchAnalytics = async () => {
     setIsLoading(true);
     setAnalytics(null);
+    setIntentAnalytics(null);
     setLoadError(null);
     try {
-      const res = await collegeAdminService.getAnalytics(timeRange);
+      const [res, intentRes] = await Promise.all([
+        collegeAdminService.getAnalytics(timeRange),
+        collegeAdminService.getIntentAnalytics(timeRange).catch((error) => {
+          console.warn("Failed to load college intent analytics:", error);
+          return null;
+        }),
+      ]);
       if (res.success && res.data) {
         setAnalytics(res.data);
       } else {
         setLoadError(res.message || "Analytics could not be loaded.");
+      }
+
+      if (intentRes?.success && intentRes.data) {
+        setIntentAnalytics(intentRes.data);
+      } else if (intentRes && !intentRes.success) {
+        console.warn(
+          "College intent analytics could not be loaded:",
+          intentRes.message
+        );
       }
     } catch (err) {
       console.error("Failed to load college analytics:", err);
@@ -61,6 +78,19 @@ export default function CollegeAnalyticsPage() {
   const unansweredQuestions = data.unanswered_questions || [];
   const hasFeedback = (data.positive_feedback_count || 0) + (data.negative_feedback_count || 0) > 0;
   const answerDistribution = data.badge_distribution || data.source_distribution || {};
+  const intentCategories = [...(intentAnalytics?.categories ?? [])].sort(
+    (left, right) => right.question_count - left.question_count
+  );
+  const maxIntentCount = Math.max(
+    1,
+    ...intentCategories.map((item) => item.question_count)
+  );
+  const heatmap = data.peak_usage_heatmap || [];
+  const heatmapMax = Math.max(1, ...heatmap.map((cell) => cell.question_count));
+  const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const heatmapByCell = new Map(
+    heatmap.map((cell) => [`${cell.weekday}:${cell.hour}`, cell.question_count])
+  );
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
@@ -136,6 +166,111 @@ export default function CollegeAnalyticsPage() {
           iconColor="text-[#EF4444] bg-[#EF4444]/10"
         />
       </div>
+
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-label="Usage and answer health">
+        <div className="p-6 rounded-2xl border border-[#2A2A30] bg-[#111114] space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F5F5F5]">Peak Usage Heatmap</h2>
+            <p className="mt-1 text-xs text-[#A1A1AA]">Student questions by local weekday and hour, trailing 7 days.</p>
+          </div>
+          <div className="space-y-2" role="img" aria-label="Question volume heatmap by weekday and hour">
+            {weekdayNames.map((day, weekday) => (
+              <div key={day} className="flex items-center gap-2">
+                <span className="w-7 text-[10px] text-[#A1A1AA]">{day}</span>
+                <div className="grid flex-1 gap-1" style={{ gridTemplateColumns: "repeat(24, minmax(0, 1fr))" }}>
+                  {Array.from({ length: 24 }, (_, hour) => {
+                    const count = heatmapByCell.get(`${weekday}:${hour}`) || 0;
+                    const intensity = count ? Math.max(0.18, count / heatmapMax) : 0;
+                    return (
+                      <span
+                        key={hour}
+                        title={`${day} ${hour}:00 - ${count} questions`}
+                        className="h-3 rounded-sm bg-[#10B981]"
+                        style={{ opacity: intensity }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-between pl-9 text-[9px] text-[#71717A]">
+            <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+          </div>
+        </div>
+
+        <div className="p-6 rounded-2xl border border-[#2A2A30] bg-[#111114] space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F5F5F5]">Engagement & RAG Health</h2>
+            <p className="mt-1 text-xs text-[#A1A1AA]">Aggregate activity and evidence-grounding metrics for this college.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl bg-[#0B0B0D] border border-[#2A2A30] p-3">
+              <span className="text-[10px] text-[#A1A1AA] block">Engagement activity index</span>
+              <strong className="text-lg text-[#F5F5F5]">{data.engagement_score == null ? "No data" : `${data.engagement_score}/100`}</strong>
+              <span className="block text-[9px] text-[#71717A]">45% returning + 35% multi-turn + 20% feedback participation; {data.engagement_active_students || 0} students</span>
+            </div>
+            <div className="rounded-xl bg-[#0B0B0D] border border-[#2A2A30] p-3">
+              <span className="text-[10px] text-[#A1A1AA] block">Evidence-grounded answer rate</span>
+              <strong className="text-lg text-[#F5F5F5]">{data.rag_grounded_answer_rate == null ? "No data" : `${data.rag_grounded_answer_rate}%`}</strong>
+              <span className="block text-[9px] text-[#71717A]">{data.rag_grounded_answers || 0} / {data.rag_assistant_answers || 0} assistant answers</span>
+            </div>
+          </div>
+          {data.knowledge_suggestions?.length ? (
+            <div className="space-y-2" aria-label="Actionable knowledge suggestions">
+              {data.knowledge_suggestions.map((suggestion) => (
+                <p key={suggestion} className="rounded-lg border border-[#F59E0B]/20 bg-[#F59E0B]/5 p-2 text-xs text-[#FCD34D]">{suggestion}</p>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-[#A1A1AA]">Knowledge coverage suggestions will appear when the data indicates a review opportunity.</p>
+          )}
+        </div>
+      </section>
+
+      <section
+        className="p-6 rounded-2xl border border-[#2A2A30] bg-[#111114] space-y-4"
+        aria-labelledby="intent-analytics-title"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 id="intent-analytics-title" className="text-sm font-semibold text-[#F5F5F5]">
+              Student Question Intents
+            </h2>
+            <p className="mt-1 text-xs text-[#A1A1AA]">
+              College-scoped aggregate only; individual questions are not shown.
+            </p>
+          </div>
+          <span className="text-xs text-[#A1A1AA]">
+            {intentAnalytics?.total_questions ?? 0} classified
+          </span>
+        </div>
+
+        {intentCategories.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
+            {intentCategories.map((item) => (
+              <div key={item.intent} className="space-y-1">
+                <div className="flex justify-between gap-3 text-xs">
+                  <span className="text-[#D4D4D8]">{item.intent.replaceAll("_", " ")}</span>
+                  <span className="font-mono text-[#A1A1AA]">
+                    {item.question_count} · {item.percentage}%
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-[#1F1F23] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#10B981]"
+                    style={{ width: `${(item.question_count / maxIntentCount) * 100}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-[#71717A]">
+            Intent data is unavailable for this period. Refresh to try again.
+          </p>
+        )}
+      </section>
 
       {/* Two Column Grid: Popular Inquiries & Unanswered Inquiries */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

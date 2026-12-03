@@ -1,10 +1,11 @@
 """Backend Health & FastAPI Startup Unit Tests."""
 
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
 from starlette.requests import Request
 from app.core.config import settings
+from app.database.session import get_db
 from app.main import app, global_exception_handler
 
 
@@ -109,12 +110,19 @@ async def test_readiness_worker_true_when_worker_responds():
     # ping() returning a dict with at least one entry means a worker replied.
     mock_celery.control.ping.return_value = {"celery@worker1": {"ok": "pong"}}
 
+    mock_session = MagicMock()
+    mock_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=1)))
+
+    async def override_get_db():
+        yield mock_session
+
+    previous_db_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
     with (
         patch("redis.asyncio.from_url") as mock_redis_factory,
         patch("app.tasks.celery_app.celery_app", mock_celery),
+        patch("app.api.v1.health.document_storage_service.check_health", return_value=True),
     ):
-        import asyncio
-
         async def _fake_ping():
             return True
 
@@ -134,8 +142,14 @@ async def test_readiness_worker_true_when_worker_responds():
         mock_redis_instance.mget = _fake_mget
         mock_redis_factory.return_value = mock_redis_instance
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get("/api/v1/health/ready")
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get("/api/v1/health/ready")
+        finally:
+            if previous_db_override is None:
+                app.dependency_overrides.pop(get_db, None)
+            else:
+                app.dependency_overrides[get_db] = previous_db_override
 
         data = response.json()
         assert "checks" in data
@@ -143,4 +157,73 @@ async def test_readiness_worker_true_when_worker_responds():
         assert data["checks"]["worker"] is True
         assert response.status_code == 200
         assert data["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_readiness_reports_storage_unavailable_instead_of_hardcoding_ready():
+    with patch("app.api.v1.health.document_storage_service.check_health", return_value=False), patch(
+        "redis.asyncio.from_url"
+    ) as mock_redis_factory:
+        mock_redis_instance = MagicMock()
+
+        async def _fake_ping():
+            return True
+
+        async def _fake_aclose():
+            return None
+
+        async def _fake_smembers(_key):
+            return set()
+
+        mock_redis_instance.ping = _fake_ping
+        mock_redis_instance.aclose = _fake_aclose
+        mock_redis_instance.smembers = _fake_smembers
+        mock_redis_factory.return_value = mock_redis_instance
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/v1/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["checks"]["storage"] is False
+
+
+@pytest.mark.asyncio
+async def test_readiness_allows_workerless_mode_when_core_dependencies_are_ready(monkeypatch):
+    monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", False)
+    mock_session = MagicMock()
+    mock_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=1)))
+
+    async def override_get_db():
+        yield mock_session
+
+    previous_db_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
+    with (
+        patch("redis.asyncio.from_url") as mock_redis_factory,
+        patch("app.api.v1.health.document_storage_service.check_health", return_value=True),
+    ):
+        async def _fake_ping():
+            return True
+
+        async def _fake_aclose():
+            return None
+
+        mock_redis_instance = MagicMock()
+        mock_redis_instance.ping = _fake_ping
+        mock_redis_instance.aclose = _fake_aclose
+        mock_redis_factory.return_value = mock_redis_instance
+
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get("/api/v1/health/ready")
+        finally:
+            if previous_db_override is None:
+                app.dependency_overrides.pop(get_db, None)
+            else:
+                app.dependency_overrides[get_db] = previous_db_override
+
+    data = response.json()
+    assert response.status_code == 200
+    assert data["status"] == "ready"
+    assert data["checks"]["background_workers_enabled"] is False
+    assert data["checks"]["worker"] is False
 

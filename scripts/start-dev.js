@@ -76,6 +76,40 @@ function checkDependencies(dir, name) {
 }
 
 function checkPython() {
+  // Check virtual environment candidates first so project venv is preferred over Windows Store / system stubs
+  const venvCandidates = [
+    path.join(ROOT_DIR, '.venv', 'Scripts', 'python.exe'),
+    path.join(ROOT_DIR, 'backend', '.venv', 'Scripts', 'python.exe'),
+    path.join(ROOT_DIR, 'backend', 'venv', 'Scripts', 'python.exe'),
+    path.join(ROOT_DIR, '.venv', 'bin', 'python'),
+    path.join(ROOT_DIR, 'backend', '.venv', 'bin', 'python'),
+  ];
+  for (const p of venvCandidates) {
+    if (fs.existsSync(p)) {
+      return p;
+    }
+  }
+
+  // Common Windows installation locations
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    const candidates = [
+      path.join(localApp, 'Programs', 'Python', 'Python313', 'python.exe'),
+      path.join(localApp, 'Programs', 'Python', 'Python312', 'python.exe'),
+      path.join(localApp, 'Programs', 'Python', 'Python311', 'python.exe'),
+      path.join(localApp, 'Programs', 'Python', 'Python310', 'python.exe'),
+      'C:\\Python313\\python.exe',
+      'C:\\Python312\\python.exe',
+      'C:\\Python311\\python.exe',
+      'C:\\Python310\\python.exe',
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        return p;
+      }
+    }
+  }
+
   try {
     const res = execSync('python --version', { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString();
     if (res.toLowerCase().includes('python')) {
@@ -90,42 +124,52 @@ function checkPython() {
     } catch (e2) {}
   }
 
-  // Common Windows installation locations
-  if (process.platform === 'win32') {
-    const localApp = process.env.LOCALAPPDATA || '';
-    const candidates = [
-      path.join(ROOT_DIR, '.venv', 'Scripts', 'python.exe'),
-      path.join(ROOT_DIR, 'backend', '.venv', 'Scripts', 'python.exe'),
-      path.join(ROOT_DIR, 'backend', 'venv', 'Scripts', 'python.exe'),
-      path.join(localApp, 'Programs', 'Python', 'Python313', 'python.exe'),
-      path.join(localApp, 'Programs', 'Python', 'Python312', 'python.exe'),
-      path.join(localApp, 'Programs', 'Python', 'Python311', 'python.exe'),
-      path.join(localApp, 'Programs', 'Python', 'Python310', 'python.exe'),
-      'C:\\Python313\\python.exe',
-      'C:\\Python312\\python.exe',
-      'C:\\Python311\\python.exe',
-      'C:\\Python310\\python.exe',
-      path.join(ROOT_DIR, 'backend', 'venv', 'Scripts', 'python.exe'),
-      path.join(ROOT_DIR, 'backend', '.venv', 'Scripts', 'python.exe'),
-    ];
-    for (const p of candidates) {
-      if (fs.existsSync(p)) {
-        return `"${p}"`;
-      }
-    }
-  }
-
   return null;
+}
+
+function loadEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  const content = fs.readFileSync(filePath, 'utf8');
+  const env = {};
+  for (const line of content.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    env[key] = val;
+  }
+  return env;
 }
 
 function startProcess(prefix, color, command, args, cwd, extraEnv = {}) {
   console.log(`${color}[${prefix}] Starting: ${command} ${args.join(' ')}${colors.reset}`);
 
   const isWindows = process.platform === 'win32';
-  const proc = spawn(isWindows && command === 'npm' ? 'npm.cmd' : command, args, {
+  let spawnCmd = command;
+  let spawnArgs = args;
+
+  if (isWindows && command === 'npm') {
+    spawnCmd = 'cmd.exe';
+    spawnArgs = ['/d', '/s', '/c', 'npm', ...args];
+  }
+
+  const spawnEnv = { ...process.env, FORCE_COLOR: '1', ...extraEnv };
+  // Clear stale DB/test overrides inherited from the parent shell so Pydantic loads root .env cleanly.
+  if (extraEnv.ENVIRONMENT === 'development') {
+    for (const key of ['DATABASE_URL', 'DATABASE_APP_ROLE_URL', 'DATABASE_URL_SYNC', 'TEST_BACKEND_URL', 'AI_PROVIDER_CALLS_ENABLED']) {
+      delete spawnEnv[key];
+    }
+  }
+
+  const proc = spawn(spawnCmd, spawnArgs, {
     cwd,
-    shell: true,
-    env: { ...process.env, FORCE_COLOR: '1', ...extraEnv },
+    shell: false,
+    env: spawnEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -216,14 +260,20 @@ process.on('SIGTERM', cleanup);
 
 // Parse arguments
 const args = process.argv.slice(2);
-const targetArg = args.find((a) => a.startsWith('--target='));
-const target = targetArg ? targetArg.split('=')[1] : 'all';
+const targetArgs = args.filter((a) => a.startsWith('--target='));
+const targets = targetArgs.length > 0 ? targetArgs.map((a) => a.split('=')[1]) : ['all'];
 
 printBanner();
 
+// Always enforce development mode (.env)
+const devEnv = {
+  ENVIRONMENT: 'development',
+};
+console.log(`${colors.green}[CONFIG] Running backend in development mode (.env)${colors.reset}`);
+
 // 1. Start Backend API (with debugpy on 127.0.0.1:5678)
 let backendPythonCommand = null;
-if (target === 'all' || target === 'backend') {
+if (targets.includes('all') || targets.includes('backend')) {
   freePort(DEBUG_PORTS.backend);
   freePort(8000);
   const pyCmd = checkPython();
@@ -244,7 +294,8 @@ if (target === 'all' || target === 'backend') {
         '--reload',
         '--port', '8000',
       ],
-      BACKEND_DIR
+      BACKEND_DIR,
+      devEnv
     );
   } else {
     console.log(`${colors.yellow}[BACKEND] Python runtime not detected or execution alias stub active.${colors.reset}`);
@@ -252,9 +303,8 @@ if (target === 'all' || target === 'backend') {
   }
 }
 
-// 1b. Start the Celery consumer alongside the API so queued crawls and
-// document-processing jobs do not remain pending during local development.
-if (target === 'all' || target === 'backend' || target === 'worker') {
+// 1b. Start Celery worker and scheduler alongside the API during local development.
+if (targets.includes('all') || targets.includes('backend') || targets.includes('worker')) {
   const workerPython = backendPythonCommand || checkPython();
   if (workerPython) {
     startProcess(
@@ -263,23 +313,35 @@ if (target === 'all' || target === 'backend' || target === 'worker') {
       [
         '-m', 'celery', '-A', 'app.tasks.celery_app.celery_app', 'worker',
         '--loglevel=INFO', '--pool=solo', '--queues=crawlers,documents,celery',
+        '--without-gossip', '--without-mingle',
       ],
-      BACKEND_DIR
+      BACKEND_DIR,
+      devEnv
+    );
+    startProcess(
+      'BEAT', colors.yellow,
+      workerPython,
+      [
+        '-m', 'celery', '-A', 'app.tasks.celery_app.celery_app', 'beat',
+        '--loglevel=INFO',
+      ],
+      BACKEND_DIR,
+      devEnv
     );
   } else {
-    console.log(`${colors.yellow}[WORKER] Python runtime not detected; queued background jobs will not run.${colors.reset}`);
+    console.log(`${colors.yellow}[WORKER] Python runtime not detected; background jobs and scheduled tasks will not run.${colors.reset}`);
   }
 }
 
 // 2. Start Student Frontend (Port 3000)
-if (target === 'all' || target === 'user') {
+if (targets.includes('all') || targets.includes('user')) {
   freePort(3000);
   checkDependencies(USER_FRONTEND_DIR, 'Student Frontend');
   startProcess('STUDENT', colors.blue, 'npm', ['run', 'dev'], USER_FRONTEND_DIR);
 }
 
 // 3. Start Admin Frontend (Port 3001)
-if (target === 'all' || target === 'admin') {
+if (targets.includes('all') || targets.includes('admin')) {
   freePort(3001);
   checkDependencies(ADMIN_FRONTEND_DIR, 'Admin Frontend');
   startProcess('ADMIN', colors.magenta, 'npm', ['run', 'dev'], ADMIN_FRONTEND_DIR);
@@ -324,7 +386,7 @@ const shouldOpen = args.includes('--open') || args.includes('--autologin');
 if (shouldOpen) {
   console.log(`${colors.cyan}[LAUNCHER] Auto-login active. Waiting for student and admin web portals to compile and listen...${colors.reset}`);
 
-  if (target === 'all' || target === 'user') {
+  if (targets.includes('all') || targets.includes('user')) {
     waitForUrl('http://127.0.0.1:3000').then((ready) => {
       if (ready) {
         console.log(`${colors.green}[BROWSER] Student Portal ready! Opening http://localhost:3000/login?autologin=true${colors.reset}`);
@@ -335,7 +397,7 @@ if (shouldOpen) {
     });
   }
 
-  if (target === 'all' || target === 'admin') {
+  if (targets.includes('all') || targets.includes('admin')) {
     waitForUrl('http://127.0.0.1:3001').then((ready) => {
       if (ready) {
         setTimeout(() => {

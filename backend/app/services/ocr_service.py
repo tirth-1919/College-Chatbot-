@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 from typing import Any, Dict, Optional, Tuple
+from app.core.config import settings
 
 logger = logging.getLogger("college_chatbot.ocr")
 
@@ -24,8 +25,8 @@ WINDOWS_TESSERACT_PATHS = [
 class TesseractOCREngine:
     """Manages Optical Character Recognition for scanned documents."""
 
-    def __init__(self, default_lang: str = "eng"):
-        self.default_lang = default_lang
+    def __init__(self, default_lang: Optional[str] = None):
+        self.default_lang = default_lang or settings.TESSERACT_DEFAULT_LANG or "eng"
         self._tesseract_available: Optional[bool] = None
         self._init_tesseract_path()
 
@@ -34,6 +35,12 @@ class TesseractOCREngine:
         try:
             import importlib
             pytesseract = importlib.import_module("pytesseract")
+            configured_path = (settings.TESSERACT_CMD or "").strip()
+            if configured_path and os.path.isfile(configured_path):
+                pytesseract.pytesseract.tesseract_cmd = configured_path
+                self._tesseract_available = True
+                logger.info("Using configured Tesseract OCR executable.")
+                return
             # Check if tesseract is already on system PATH
             if shutil.which("tesseract"):
                 self._tesseract_available = True

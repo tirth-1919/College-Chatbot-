@@ -16,7 +16,7 @@ vi.stubGlobal("fetch", mockFetch);
 
 // Stub localStorage so adminApiRequest can read the auth token.
 const mockStorage: Record<string, string> = {
-  admin_auth_token: "test-bearer-token-abc123",
+  admin_session_active: "1",
   admin_college_id: "11111111-1111-1111-1111-111111111111",
 };
 vi.stubGlobal("localStorage", {
@@ -58,6 +58,50 @@ function makePdfFile(name: string = "test.pdf"): File {
 describe("collegeAdminService.uploadDocumentBinary", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  describe("collegeAdminService automatic FAQ drafts", () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+    });
+
+    it("loads candidates and submits only the selected server-issued question key", async () => {
+      mockFetch
+        .mockResolvedValueOnce(
+          makeFetchResponse({
+            success: true,
+            message: "Candidates loaded",
+            data: [{
+              question_key: "a".repeat(64),
+              question_text: "When do admissions open?",
+              answer_text: "Admissions open in January.",
+              occurrence_count: 3,
+              evidence_chunk_ids: ["evidence-1"],
+              source_citations: [{ title: "Admissions" }],
+              last_answered_at: new Date().toISOString(),
+            }],
+          }),
+        )
+        .mockResolvedValueOnce(
+          makeFetchResponse({
+            success: true,
+            message: "Draft created",
+            data: { id: "draft-1", status: "PENDING_REVIEW", is_active: false },
+          }, 201),
+        );
+
+      const candidates = await collegeAdminService.getAutoFaqCandidates();
+      expect(candidates.success).toBe(true);
+      expect(mockFetch.mock.calls[0][0]).toContain(
+        "/college-admin/knowledge/auto-faq-candidates?limit=20",
+      );
+
+      await collegeAdminService.createAutoFaqDraft("a".repeat(64));
+      const [url, init] = mockFetch.mock.calls[1];
+      expect(url).toContain("/college-admin/knowledge/auto-faq-drafts");
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body as string)).toEqual({ question_key: "a".repeat(64) });
+    });
   });
 
   afterEach(() => {
@@ -109,9 +153,10 @@ describe("collegeAdminService.uploadDocumentBinary", () => {
     expect(form.get("category")).toBe("PROSPECTUS");
     expect(form.get("description")).toBe("Annual report 2026");
 
-    // Must carry the Authorization header with the Bearer token
+    // Authentication uses the HttpOnly cookie; bearer tokens are never added to JavaScript headers.
     const headers = calledInit.headers as Headers;
-    expect(headers.get("Authorization")).toBe("Bearer test-bearer-token-abc123");
+    expect(headers.get("Authorization")).toBeNull();
+    expect(calledInit.credentials).toBe("include");
 
     // Must carry the X-College-ID header
     expect(headers.get("X-College-ID")).toBe("11111111-1111-1111-1111-111111111111");
@@ -158,5 +203,127 @@ describe("collegeAdminService.uploadDocumentBinary", () => {
     expect(result.success).toBe(false);
     expect(result.error).toBeTruthy();
     expect(result.data).toBeUndefined();
+  });
+});
+
+describe("collegeAdminService onboarding persistence", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("does not report saved or completed when the onboarding API rejects the operation", async () => {
+    mockFetch.mockResolvedValue(
+      makeFetchResponse({ success: false, detail: "Service unavailable" }, 503)
+    );
+
+    const progress = await collegeAdminService.updateOnboardingProgress({ current_step: 2 });
+    const completion = await collegeAdminService.completeOnboarding();
+
+    expect(progress.success).toBe(false);
+    expect(completion.success).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("collegeAdminService.getIntentAnalytics", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("requests only the selected tenant's aggregate intent endpoint for the requested period", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeFetchResponse({
+        success: true,
+        message: "College intent analytics loaded",
+        data: {
+          college_id: "11111111-1111-1111-1111-111111111111",
+          time_range: "7D",
+          total_questions: 2,
+          categories: [
+            { intent: "FEES", question_count: 1, percentage: 50 },
+            { intent: "OTHER", question_count: 1, percentage: 50 },
+          ],
+        },
+      })
+    );
+
+    const result = await collegeAdminService.getIntentAnalytics("7D");
+
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0][0]).toContain(
+      "/analytics/college/intents?time_range=7D"
+    );
+    expect(result.success).toBe(true);
+    expect(result.data?.total_questions).toBe(2);
+  });
+});
+
+describe("collegeAdminService feedback review queue", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("loads the selected tenant's negative feedback queue", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeFetchResponse({
+        success: true,
+        message: "Retrieved negative feedback records",
+        data: [],
+      })
+    );
+
+    const result = await collegeAdminService.getFeedbackReviewQueue("OPEN");
+
+    expect(result.success).toBe(true);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0][0]).toContain(
+      "/college-admin/feedback/review-queue?review_status=OPEN"
+    );
+    expect((mockFetch.mock.calls[0][1].headers as Headers).get("X-College-ID"))
+      .toBe("11111111-1111-1111-1111-111111111111");
+  });
+
+  it("submits review status changes to the tenant-scoped review endpoint", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeFetchResponse({
+        success: true,
+        message: "Feedback review updated",
+        data: {
+          id: "feedback-1",
+          review_status: "RESOLVED",
+          reviewed_at: new Date().toISOString(),
+          review_notes: null,
+        },
+      })
+    );
+
+    const result = await collegeAdminService.updateFeedbackReview("feedback-1", "RESOLVED");
+
+    expect(result.success).toBe(true);
+    expect(mockFetch.mock.calls[0][0]).toContain(
+      "/college-admin/feedback/feedback-1/review"
+    );
+    expect(mockFetch.mock.calls[0][1].method).toBe("PATCH");
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body as string)).toEqual({
+      status: "RESOLVED",
+    });
+  });
+
+  describe("collegeAdminService unanswered question rankings", () => {
+    beforeEach(() => { vi.clearAllMocks(); });
+
+    it("requests a bounded tenant-scoped set for the top-question ranking", async () => {
+      mockFetch.mockResolvedValueOnce(
+        makeFetchResponse({
+          success: true,
+          message: "Retrieved unanswered question reviews",
+          data: [],
+        })
+      );
+
+      const result = await collegeAdminService.getUnansweredQuestionReviews(undefined, 200);
+
+      expect(result.success).toBe(true);
+      expect(mockFetch).toHaveBeenCalledOnce();
+      expect(mockFetch.mock.calls[0][0]).toContain(
+        "/college-admin/unanswered-questions?limit=200"
+      );
+      expect((mockFetch.mock.calls[0][1].headers as Headers).get("X-College-ID"))
+        .toBe("11111111-1111-1111-1111-111111111111");
+    });
   });
 });

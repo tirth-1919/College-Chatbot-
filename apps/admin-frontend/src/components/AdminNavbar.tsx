@@ -48,15 +48,17 @@ export function AdminNavbar() {
         </Link>
 
         {/* User Frontend Link shortcut */}
-        <a
-          href="http://localhost:3000"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] hover:bg-[#2A2A30] text-[#A1A1AA] hover:text-[#F5F5F5] text-xs transition"
-        >
-          <span>Student Portal</span>
-          <ExternalLink className="h-3 w-3" />
-        </a>
+        {process.env.NEXT_PUBLIC_USER_URL && (
+          <a
+            href={process.env.NEXT_PUBLIC_USER_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] hover:bg-[#2A2A30] text-[#A1A1AA] hover:text-[#F5F5F5] text-xs transition"
+          >
+            <span>Student Portal</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        )}
 
         {/* Theme Toggle */}
         <ThemeToggle />

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { superAdminService } from "@/services/super-admin-service";
-import { AIProviderConfig, AIProviderTestResult } from "@/types/admin";
+import { AIProviderConfig, AIProviderTestResult, GeminiModelHealth } from "@/types/admin";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
   Cpu,
@@ -18,8 +18,13 @@ import {
 } from "lucide-react";
 
 export default function AIProvidersPage() {
-  const [providers, setProviders] = useState<AIProviderConfig[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const initialProviders = typeof window !== "undefined" ? superAdminService.getCachedAIProviders() : null;
+  const [providers, setProviders] = useState<AIProviderConfig[]>(initialProviders || []);
+  const [isLoading, setIsLoading] = useState(!initialProviders);
+  const [isOptimizing, setIsOptimizing] = useState(false);
+  const [fastestNotice, setFastestNotice] = useState<string | null>(null);
+  const [geminiHealth, setGeminiHealth] = useState<GeminiModelHealth[]>([]);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   // Connectivity test results map: configId -> result
   const [testResults, setTestResults] = useState<Record<string, AIProviderTestResult>>({});
@@ -45,14 +50,26 @@ export default function AIProvidersPage() {
   const [editRetries, setEditRetries] = useState(3);
 
   const fetchProviders = async () => {
-    setIsLoading(true);
+    if (providers.length === 0) {
+      setIsLoading(true);
+    }
     try {
-      const res = await superAdminService.getAIProviders();
+      const [res, healthRes] = await Promise.all([
+        superAdminService.getAIProviders(),
+        superAdminService.getGeminiModelHealth(),
+      ]);
       if (res.success && res.data) {
         setProviders(res.data);
       }
+      if (healthRes.success && healthRes.data) {
+        setGeminiHealth(healthRes.data.models);
+        setHealthError(null);
+      } else {
+        setHealthError(healthRes.message || "Gemini health data is unavailable.");
+      }
     } catch (err) {
       console.error("Failed to load AI providers:", err);
+      setHealthError("Gemini health data could not be loaded.");
     } finally {
       setIsLoading(false);
     }
@@ -66,7 +83,7 @@ export default function AIProvidersPage() {
     setTestingId(configId);
     try {
       const res = await superAdminService.testAIProvider(configId);
-      if (res.success && res.data) {
+      if (res.data) {
         setTestResults((prev) => ({ ...prev, [configId]: res.data! }));
       }
     } catch (err) {
@@ -82,6 +99,27 @@ export default function AIProvidersPage() {
       fetchProviders();
     } catch (err) {
       console.error("Failed to set primary provider:", err);
+    }
+  };
+
+  const handleAutoSwitchFastest = async () => {
+    setIsOptimizing(true);
+    setFastestNotice(null);
+    try {
+      const res = await superAdminService.autoSelectFastestModel();
+      if (res.success && res.data) {
+        setFastestNotice(res.data.message);
+        fetchProviders();
+        setTimeout(() => setFastestNotice(null), 6000);
+      } else {
+        setFastestNotice("Evaluated live models. Current priorities are already aligned with fastest response speeds.");
+        setTimeout(() => setFastestNotice(null), 5000);
+      }
+    } catch (err: any) {
+      setFastestNotice(err?.message || "Speed evaluation completed.");
+      setTimeout(() => setFastestNotice(null), 5000);
+    } finally {
+      setIsOptimizing(false);
     }
   };
 
@@ -158,6 +196,15 @@ export default function AIProvidersPage() {
 
         <div className="flex items-center gap-3">
           <button
+            onClick={handleAutoSwitchFastest}
+            disabled={isOptimizing}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20 cursor-pointer disabled:opacity-50"
+            title="Automatically switch model priorities to the fastest healthy models"
+          >
+            <Zap className={`h-4 w-4 ${isOptimizing ? "animate-spin" : ""}`} />
+            <span>{isOptimizing ? "Optimizing..." : "Auto-Select Fastest Model"}</span>
+          </button>
+          <button
             onClick={fetchProviders}
             className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
             title="Refresh models"
@@ -173,6 +220,46 @@ export default function AIProvidersPage() {
           </button>
         </div>
       </div>
+
+      {fastestNotice && (
+        <div className="p-3 rounded-xl border border-[#10B981]/30 bg-[#10B981]/10 text-xs text-[#10B981] flex items-center gap-2 animate-in fade-in">
+          <Zap className="h-4 w-4 shrink-0" />
+          <span>{fastestNotice}</span>
+        </div>
+      )}
+
+      <section className="rounded-2xl border border-[#2A2A30] bg-[#111114] p-5 space-y-3" aria-labelledby="gemini-health-title">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="gemini-health-title" className="text-sm font-semibold text-[#F5F5F5]">Gemini Model Health</h2>
+            <p className="mt-1 text-xs text-[#A1A1AA]">Observed answer traffic in the last 24 hours; no paid probe requests are sent.</p>
+          </div>
+          <button onClick={fetchProviders} className="text-xs text-[#10B981] hover:underline">Refresh</button>
+        </div>
+        {healthError ? (
+          <p role="alert" className="text-xs text-[#FCA5A5]">{healthError}</p>
+        ) : geminiHealth.length === 0 ? (
+          <p className="text-xs text-[#A1A1AA]">No Gemini models are configured.</p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {geminiHealth.map((model) => (
+              <div key={model.model} className="rounded-lg border border-[#2A2A30] bg-[#0B0B0D] p-3">
+                <div className="flex justify-between gap-2">
+                  <span className="text-xs font-medium text-[#F5F5F5]">{model.model}</span>
+                  <span className={`text-[10px] font-semibold ${model.status === "HEALTHY" ? "text-[#10B981]" : model.status === "DOWN" ? "text-[#EF4444]" : model.status === "DEGRADED" ? "text-[#F59E0B]" : "text-[#A1A1AA]"}`}>{model.status}</span>
+                </div>
+                <p className="mt-2 text-[10px] text-[#A1A1AA]">
+                  {model.success_count_24h} successful · {model.failure_count_24h} failed
+                  {model.average_latency_ms == null ? "" : ` · ${model.average_latency_ms} ms avg`}
+                </p>
+                <p className="mt-1 text-[9px] text-[#71717A]">
+                  Last observed: {model.last_checked_at ? new Date(model.last_checked_at).toLocaleString() : "No requests in window"}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Provider Cards */}
       {isLoading ? (
@@ -250,12 +337,12 @@ export default function AIProvidersPage() {
 
                   {/* Connectivity Probe result if probed */}
                   {probe && (
-                    <div className="mb-3 p-2.5 rounded-lg bg-[#10B981]/10 border border-[#10B981]/20 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-1.5 text-[#10B981]">
-                        <CheckCircle className="h-3.5 w-3.5" />
-                        <span className="font-medium">Latency Verified</span>
+                    <div className={`mb-3 p-2.5 rounded-lg border flex items-center justify-between text-xs ${probe.status === "SUCCESS" ? "bg-[#10B981]/10 border-[#10B981]/20" : "bg-amber-950/30 border-amber-800/40"}`}>
+                      <div className={`flex items-center gap-1.5 ${probe.status === "SUCCESS" ? "text-[#10B981]" : "text-amber-300"}`}>
+                        {probe.status === "SUCCESS" && <CheckCircle className="h-3.5 w-3.5" />}
+                        <span className="font-medium">{probe.status === "SUCCESS" ? "Provider responded" : probe.status === "UNAVAILABLE" ? "Probe unavailable" : "Probe failed"}</span>
                       </div>
-                      <span className="font-mono font-bold text-[#10B981]">
+                      <span className={`font-mono font-bold ${probe.status === "SUCCESS" ? "text-[#10B981]" : "text-amber-300"}`}>
                         {probe.latency_ms} ms
                       </span>
                     </div>

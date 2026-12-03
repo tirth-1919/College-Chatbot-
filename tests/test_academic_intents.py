@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any, cast
 from uuid import uuid4
 import asyncio
 import hashlib
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.academic_service import _requested_semester, _course_match, answer_structured_question
 
@@ -27,7 +29,10 @@ def test_semester_phrasing(question, semester):
 
 
 def test_course_lookup_accepts_abbreviation_and_full_name():
+    from uuid import uuid4
+
     class Course:
+        id = uuid4()
         course_name = "Bachelor of Computer Applications"
         course_code = ""
         course_abbreviation = "BCA"
@@ -67,7 +72,7 @@ def test_plural_ait_image_requests_return_gallery_images(question):
             # not crash the gallery lookup when it checks college aliases.
             return SimpleNamespace(name="Ahmedabad Institute of Technology", short_name=None)
 
-    result = asyncio.run(answer_structured_question(Session(), uuid4(), question))
+    result = asyncio.run(answer_structured_question(cast(AsyncSession, Session()), uuid4(), question))
     assert result is not None
     assert "1 matching photograph" in result["message_text"]
     assert result["source_citations"][0]["image_url"] == image.image_url
@@ -149,18 +154,21 @@ def test_supplied_ait_fee_fixture(semester, expected):
     fee = SimpleNamespace(id=uuid4(), course_id=course.id, semester_number=semester,
                           fee_amount=Decimal(fee_data["amount"]), currency="INR", fee_type="SEMESTER",
                           academic_year="Test fixture", effective_from=None, source_document=None,
-                          source_page=None, verification_status="APPROVED")
+                          source_page=None, verification_status="APPROVED",
+                          student_category=None, component_name=None, effective_until=None)
     class Result:
-        def __init__(self, value): self.value = value
+        def __init__(self, rows): self._rows = rows
         def scalars(self): return self
-        def all(self): return [course]
-        def first(self): return fee
+        def all(self): return self._rows
+        def first(self): return self._rows[0] if self._rows else None
     class Session:
         calls = 0
         async def execute(self, _query):
             self.calls += 1
-            return Result(course if self.calls == 1 else fee)
+            # Call 1: courses query returns courses; call 2: fees query returns fees
+            return Result([course] if self.calls == 1 else [fee])
+        async def scalar(self, _query): return fixture["college"]
         async def get(self, _model, _id): return SimpleNamespace(name=fixture["college"])
-    result = asyncio.run(answer_structured_question(Session(), uuid4(), f"What is BCA semester {semester} fee?"))
+    result = asyncio.run(answer_structured_question(cast(AsyncSession, Session()), uuid4(), f"What is BCA semester {semester} fee?"))
     assert expected in result["message_text"]
     assert "Test fixture" in result["message_text"]

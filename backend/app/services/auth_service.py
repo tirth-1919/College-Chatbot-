@@ -86,6 +86,15 @@ class AuthService:
             is_super_admin=(user.role == "SUPER_ADMIN"),
         )
 
+        return await self.issue_tokens_for_user(user)
+
+    async def issue_tokens_for_user(
+        self,
+        user: User,
+        *,
+        college_id: Optional[uuid.UUID] = None,
+    ) -> TokenResponse:
+        """Validates account/tenant status and issues access and refresh tokens for a resolved user."""
         if not user.is_active:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -93,10 +102,10 @@ class AuthService:
             )
 
         # Resolve and verify associated college membership for College Admins
-        college_id: Optional[uuid.UUID] = None
         if user.role == "COLLEGE_ADMIN":
-            membership = await self.membership_repo.get_by_user_id(user.id)
-            college_id = membership.college_id if membership else None
+            if not college_id:
+                membership = await self.membership_repo.get_by_user_id(user.id)
+                college_id = membership.college_id if membership else None
             if not college_id:
                 # The security-definer membership check can resolve the assignment
                 # when the ORM query is filtered by the deployed RLS policy.
@@ -139,6 +148,8 @@ class AuthService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Institutional Workspace Suspended: Your college tenant has been temporarily deactivated.",
                 )
+        else:
+            college_id = None
 
         # Generate JWT Access Token & Refresh Token
         access_token = create_access_token(

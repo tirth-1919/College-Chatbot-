@@ -30,6 +30,7 @@ export default function CollegeOnboardingWizardPage() {
   const [currentStep, setCurrentStep] = useState(1);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [operationError, setOperationError] = useState<string | null>(null);
   const [collegeData, setCollegeData] = useState<{
     id: string;
     name: string;
@@ -39,29 +40,26 @@ export default function CollegeOnboardingWizardPage() {
     contact_phone: string;
     logo_url: string;
   }>({
-    id: "11111111-1111-1111-1111-111111111111",
-    name: "Ahmedabad Institute of Technology",
-    slug: "ait-ahmedabad",
-    official_domain: "aitindia.in",
-    contact_email: "admin@aitindia.in",
-    contact_phone: "+91 79 2630 1111",
+    id: "",
+    name: "",
+    slug: "",
+    official_domain: "",
+    contact_email: "",
+    contact_phone: "",
     logo_url: "",
   });
 
   // Step 2 Profile State
-  const [motto, setMotto] = useState("Empowering Engineering & Innovative Minds");
+  const [motto, setMotto] = useState("");
 
   // Step 3 Website State
-  const [websiteUrl, setWebsiteUrl] = useState("https://www.aitindia.in");
+  const [websiteUrl, setWebsiteUrl] = useState("");
   const [crawlDepth, setCrawlDepth] = useState(2);
   const [maxPages, setMaxPages] = useState(50);
-  const [allowedSubdomains, setAllowedSubdomains] = useState("admissions,academics");
+  const [allowedSubdomains, setAllowedSubdomains] = useState("");
 
   // Step 4 Documents State
-  const [documents, setDocuments] = useState<Array<{ name: string; category: string; size: string }>>([
-    { name: "AIT_Fee_Structure_2024_25.pdf", category: "FEES", size: "1.2 MB" },
-    { name: "ACPC_Engineering_Admission_Brochure.pdf", category: "ADMISSIONS", size: "3.4 MB" },
-  ]);
+  const [documents, setDocuments] = useState<Array<{ name: string; category: string; size: string }>>([]);
   const [newDocName, setNewDocName] = useState("");
   const [newDocCategory, setNewDocCategory] = useState("GENERAL");
 
@@ -75,7 +73,7 @@ export default function CollegeOnboardingWizardPage() {
           collegeAdminService.getProfile(),
         ]);
 
-        if (progRes.success && progRes.data) {
+        if (progRes.success && "data" in progRes && progRes.data) {
           if (progRes.data.current_step) {
             setCurrentStep(progRes.data.current_step);
           }
@@ -86,19 +84,22 @@ export default function CollegeOnboardingWizardPage() {
           setCollegeData((prev) => ({
             ...prev,
             id: prof.id || prev.id,
-            name: prof.name || prev.name,
-            slug: prof.slug || prev.slug,
-            official_domain: prof.official_domain || prev.official_domain,
-            contact_email: prof.contact_email || prev.contact_email,
-            contact_phone: prof.contact_phone || prev.contact_phone,
+            name: prof.name || "",
+            slug: prof.slug || "",
+            official_domain: prof.official_domain || "",
+            contact_email: prof.contact_email || "",
+            contact_phone: prof.contact_phone || "",
             logo_url: prof.logo_url || prev.logo_url,
           }));
           if (prof.official_domain) {
             setWebsiteUrl(`https://${prof.official_domain}`);
           }
         }
+        if (!progRes.success || !profRes.success) {
+          setOperationError("Onboarding information could not be loaded. Changes cannot be saved until the service is available.");
+        }
       } catch (err) {
-        console.error("Failed to load onboarding status:", err);
+        setOperationError("Onboarding information could not be loaded. Changes cannot be saved until the service is available.");
       } finally {
         setLoading(false);
       }
@@ -108,8 +109,9 @@ export default function CollegeOnboardingWizardPage() {
 
   const saveProgressStep = async (nextStepNum: number, extraData: Record<string, any> = {}) => {
     setSaving(true);
+    setOperationError(null);
     try {
-      await collegeAdminService.updateOnboardingProgress({
+      const result = await collegeAdminService.updateOnboardingProgress({
         current_step: nextStepNum,
         step_data: extraData,
         profile_completed: nextStepNum > 2,
@@ -117,9 +119,10 @@ export default function CollegeOnboardingWizardPage() {
         documents_uploaded: nextStepNum > 4,
         knowledge_ready: nextStepNum > 5,
       });
+      if (!result.success) throw new Error(result.error || "Progress could not be saved.");
       setCurrentStep(nextStepNum);
     } catch (e) {
-      setCurrentStep(nextStepNum);
+      setOperationError(e instanceof Error ? e.message : "Progress could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -127,11 +130,13 @@ export default function CollegeOnboardingWizardPage() {
 
   const handleFinishOnboarding = async () => {
     setSaving(true);
+    setOperationError(null);
     try {
-      await collegeAdminService.completeOnboarding();
+      const result = await collegeAdminService.completeOnboarding();
+      if (!result.success) throw new Error(result.error || "Onboarding could not be completed.");
       router.push("/college-admin/dashboard");
     } catch (e) {
-      router.push("/college-admin/dashboard");
+      setOperationError(e instanceof Error ? e.message : "Onboarding could not be completed.");
     } finally {
       setSaving(false);
     }
@@ -173,6 +178,7 @@ export default function CollegeOnboardingWizardPage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
+      {operationError && <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{operationError}</div>}
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2A2A30] pb-5">
         <div>
@@ -237,7 +243,7 @@ export default function CollegeOnboardingWizardPage() {
               </div>
               <div>
                 <h2 className="text-lg font-bold text-[#F5F5F5]">
-                  Welcome to AI FAQ Colleges Chatbot, {collegeData.name}!
+                  Welcome to AI FAQ Chat Bot, {collegeData.name}!
                 </h2>
                 <p className="text-xs text-[#A1A1AA] mt-1 leading-relaxed">
                   Your college registration has been officially approved by the Global Super Administrator.
@@ -367,7 +373,7 @@ export default function CollegeOnboardingWizardPage() {
                   required
                   value={websiteUrl}
                   onChange={(e) => setWebsiteUrl(e.target.value)}
-                  placeholder="https://www.aitindia.in"
+                  placeholder="https://www.example.edu"
                   className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-xl px-3.5 py-2.5 text-[#F5F5F5] focus:outline-none focus:border-[#6366F1]"
                 />
               </div>

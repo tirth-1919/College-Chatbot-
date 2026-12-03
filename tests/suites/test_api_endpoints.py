@@ -70,7 +70,7 @@ async def run_api_suite() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         {"method": "POST", "url": "/api/v1/auth/login", "expected": 422, "role": None, "body": {}, "desc": "Malformed Login Payload (HTTP 422 Unprocessable)"},
 
         # Chat & Sessions
-        {"method": "GET", "url": f"/api/v1/chat/sessions?college_id={AIT_COLLEGE_ID}", "expected": 200, "role": "STUDENT", "desc": "Student Chat Sessions List"},
+        {"method": "GET", "url": f"/api/v1/chat/sessions?college_id={AIT_COLLEGE_ID}", "expected": 200, "role": "STUDENT", "headers": {"X-College-ID": AIT_COLLEGE_ID}, "desc": "Student Chat Sessions List"},
         
         # Method Not Allowed verification
         {"method": "POST", "url": "/api/v1/health", "expected": 405, "role": None, "desc": "Method Not Allowed on GET-only Health (HTTP 405)"},

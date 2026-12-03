@@ -24,6 +24,7 @@ import {
 
 function StatusContent() {
   const searchParams = useSearchParams();
+  const adminPortalUrl = process.env.NEXT_PUBLIC_ADMIN_URL;
   const codeParam = searchParams.get("code") || searchParams.get("tracking_code") || "";
 
   const [query, setQuery] = useState(codeParam);
@@ -195,10 +196,10 @@ function StatusContent() {
                   </div>
                   <p className="text-xs opacity-90 leading-relaxed">{badge.desc}</p>
 
-                  {data.status === "APPROVED" && (
+                  {data.status === "APPROVED" && adminPortalUrl && (
                     <div className="pt-2">
                       <a
-                        href="http://localhost:3001/login"
+                        href={`${adminPortalUrl.replace(/\/$/, "")}/login/`}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20"

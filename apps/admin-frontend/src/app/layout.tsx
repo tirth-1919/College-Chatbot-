@@ -3,8 +3,13 @@ import "@/styles/globals.css";
 import { ThemeProvider } from "@/context/ThemeContext";
 
 export const metadata: Metadata = {
-  title: "AI FAQ Colleges Chatbot Administration Portal | Institutional Knowledge Hub",
+  title: "AI FAQ Chat Bot Administration Portal | Institutional Knowledge Hub",
   description: "Secure, role-gated administrative portal for College and Global Super Admins.",
+  icons: {
+    icon: "/favicon.ico",
+    shortcut: "/favicon.ico",
+    apple: "/icon-192.png",
+  },
 };
 
 export default function RootLayout({

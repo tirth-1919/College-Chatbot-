@@ -11,6 +11,7 @@ export default function CollegesPage() {
   const [colleges, setColleges] = useState<College[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -22,34 +23,9 @@ export default function CollegesPage() {
       .then((res) => {
         if (res.success && res.data) {
           setColleges(res.data);
-        } else {
-          // Development seed fallback if database is empty locally
-          setColleges([
-            {
-              id: "11111111-1111-1111-1111-111111111111",
-              name: "Ahmedabad Institute of Technology",
-              slug: "ait-college",
-              official_domain: "aitindia.in",
-              logo_url: null,
-              contact_email: "admissions@aitindia.in",
-              contact_phone: "+91-79-27663244",
-              status: "APPROVED",
-              is_active: true,
-            },
-            {
-              id: "22222222-2222-2222-2222-222222222222",
-              name: "RC Technical Institute",
-              slug: "rcti-college",
-              official_domain: "rcti.cteguj.org",
-              logo_url: null,
-              contact_email: "info@rcti.cteguj.org",
-              contact_phone: "+91-79-27664785",
-              status: "APPROVED",
-              is_active: true,
-            },
-          ]);
-        }
+        } else setLoadError(true);
       })
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }, []);
 
@@ -64,7 +40,7 @@ export default function CollegesPage() {
   const filteredColleges = colleges.filter(
     (c) =>
       c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.official_domain.toLowerCase().includes(search.toLowerCase())
+      (c.official_domain || "").toLowerCase().includes(search.toLowerCase())
   );
 
   return (
@@ -105,9 +81,9 @@ export default function CollegesPage() {
       ) : filteredColleges.length === 0 ? (
         <div className="text-center py-16 border border-dashed border-[#2A2A30] rounded-2xl bg-[#111114]">
           <Building2 className="h-10 w-10 text-[#A1A1AA] mx-auto mb-3 opacity-50" />
-          <h3 className="text-sm font-semibold text-[#F5F5F5] mb-1">No Institutions Found</h3>
+          <h3 className="text-sm font-semibold text-[#F5F5F5] mb-1">{loadError ? "Institutions Could Not Be Loaded" : "No Institutions Found"}</h3>
           <p className="text-xs text-[#A1A1AA]">
-            No verified college matches your query "{search}". Try searching for another name or domain.
+            {loadError ? "The institution directory is temporarily unavailable. Please try again later." : `No verified college matches your query "${search}". Try searching for another name or domain.`}
           </p>
         </div>
       ) : (

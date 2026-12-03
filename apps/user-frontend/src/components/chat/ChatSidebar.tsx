@@ -22,8 +22,11 @@ import {
   Moon,
   Building2,
   Clock,
+  Archive,
+  RotateCcw,
   ShieldCheck,
   LogOut,
+  BookmarkCheck,
 } from "lucide-react";
 
 interface ChatSidebarProps {
@@ -32,8 +35,13 @@ interface ChatSidebarProps {
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  showingArchivedSessions: boolean;
+  onToggleArchivedSessions: () => void;
   onRenameSession: (id: string, newTitle: string) => void;
   onDeleteSession: (id: string) => void;
+  onRestoreSession: (id: string) => void;
+  onPrefetchSession?: (id: string, collegeId: string) => void;
+  onOpenSavedAnswers?: () => void;
 }
 
 export function ChatSidebar({
@@ -42,8 +50,13 @@ export function ChatSidebar({
   activeSessionId,
   onSelectSession,
   onNewSession,
+  showingArchivedSessions,
+  onToggleArchivedSessions,
   onRenameSession,
   onDeleteSession,
+  onRestoreSession,
+  onPrefetchSession,
+  onOpenSavedAnswers,
 }: ChatSidebarProps) {
   const { user, isAuthenticated, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -91,15 +104,16 @@ export function ChatSidebar({
       <div className="w-56 sm:w-64 lg:w-72 border-r border-[#2A2A30] bg-[#111114] flex flex-col h-full shrink-0 relative">
         {/* Top Header: Product wordmark */}
         <div className="px-4 py-3.5 border-b border-[#2A2A30] flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2 hover:opacity-90 transition">
-            <div className="h-8 w-8 rounded-lg bg-[#6366F1] flex items-center justify-center text-white font-bold shadow-sm">
-              <GraduationCap className="h-4 w-4" />
-            </div>
+          <Link href="/" className="flex items-center gap-2.5 hover:opacity-90 transition">
+            <img
+              src="/logo-icon.png"
+              alt="AI FAQ Chat Bot Logo"
+              className="h-8 w-8 object-contain drop-shadow-sm"
+            />
             <span className="font-semibold text-sm text-[#F5F5F5] tracking-tight">
-              AI FAQ Colleges Chatbot
+              AI FAQ Chat Bot
             </span>
           </Link>
-
         </div>
 
         {/* New Conversation Button (ChatGPT style) */}
@@ -112,6 +126,27 @@ export function ChatSidebar({
             <Plus className="h-4 w-4" />
             <span>New Conversation</span>
           </button>
+          {isAuthenticated && (
+            <>
+              <button
+                type="button"
+                onClick={onToggleArchivedSessions}
+                aria-pressed={showingArchivedSessions}
+                className="mt-2 w-full py-2 px-3 rounded-xl border border-[#2A2A30] bg-[#18181B] hover:bg-[#1F1F23] text-[#D4D4D8] text-xs font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>{showingArchivedSessions ? "Show active chats" : "Archived conversations"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSavedAnswers}
+                className="mt-2 w-full py-2 px-3 rounded-xl border border-[#2A2A30] bg-[#18181B] hover:bg-[#1F1F23] text-[#D4D4D8] text-xs font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <BookmarkCheck className="h-3.5 w-3.5" />
+                <span>Saved answers</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* Search Input */}
@@ -132,7 +167,11 @@ export function ChatSidebar({
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {filteredSessions.length === 0 ? (
             <div className="py-12 text-center text-xs text-[#A1A1AA]">
-              {searchTerm ? "No matching conversations." : "No previous chats."}
+              {searchTerm
+                ? "No matching conversations."
+                : showingArchivedSessions
+                  ? "No archived conversations."
+                  : "No previous chats."}
             </div>
           ) : (
             filteredSessions.map((s) => {
@@ -196,6 +235,8 @@ export function ChatSidebar({
                     <>
                       <div
                         onClick={() => onSelectSession(s.id)}
+                        onMouseEnter={() => onPrefetchSession?.(s.id, s.college_id)}
+                        onFocus={() => onPrefetchSession?.(s.id, s.college_id)}
                         className="flex items-center gap-2.5 truncate flex-1 cursor-pointer"
                       >
                         <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#6366F1]" />
@@ -208,6 +249,18 @@ export function ChatSidebar({
                       </div>
 
                       <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition">
+                        {showingArchivedSessions && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRestoreSession(s.id);
+                            }}
+                            className="p-1 rounded text-[#A1A1AA] hover:text-[#10B981] cursor-pointer"
+                            title="Restore conversation"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                          </button>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

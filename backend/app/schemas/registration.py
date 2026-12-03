@@ -158,10 +158,11 @@ class CollegeAdminInvitationResponse(BaseModel):
     college_name: Optional[str] = None
     email: str
     full_name: str
-    role_in_college: str
-    status: str
+    role_in_college: str = "ADMIN"
+    status: str = "PENDING"
     expires_at: datetime
-    created_at: datetime
+    created_at: Optional[datetime] = None
+    accepted_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

@@ -20,6 +20,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolate_metadata_tests_from_managed_pattern_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.find_managed_injection_match",
+        AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def isolate_metadata_tests_from_managed_pattern_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.find_managed_injection_match",
+        AsyncMock(return_value=None),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Test 1: Old ENUM values still present in ORM PG_ENUM definition
 # ---------------------------------------------------------------------------

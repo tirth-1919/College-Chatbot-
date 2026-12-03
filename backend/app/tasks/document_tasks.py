@@ -1,7 +1,7 @@
 """Celery Document Processing & OCR Background Task Definitions.
 
 Executes asynchronous PDF deconstruction, table parsing, and OCR
-with tenant isolation and local background fallback.
+with tenant isolation through durable worker dispatch.
 """
 
 import asyncio
@@ -9,8 +9,6 @@ import logging
 import threading
 from typing import Optional
 import uuid
-
-from fastapi import BackgroundTasks
 
 from app.services.document_service import document_service
 from app.tasks.celery_app import celery_app
@@ -152,27 +150,11 @@ async def _mark_document_failed(
         )
 
 
-async def _run_async_document_processing(document_id: uuid.UUID, college_id: uuid.UUID):
-    """Local asynchronous fallback runner when Celery broker is offline."""
-    try:
-        await document_service.execute_document_processing(document_id, college_id)
-    except Exception as e:
-        logger.error(
-            "Local background document processing failed for %s: %s",
-            document_id,
-            str(e),
-            exc_info=True,
-        )
-        # Ensure document status is set to FAILED so it does not stay QUEUED.
-        await _mark_document_failed(document_id, college_id, f"Local async processing error: {e}")
-
-
 async def dispatch_document_processing(
     document_id: uuid.UUID,
     college_id: uuid.UUID,
-    background_tasks: Optional[BackgroundTasks] = None,
 ) -> str:
-    """Dispatches document processing task via Celery with fallback to FastAPI BackgroundTasks.
+    """Dispatch document processing only to the durable Celery queue.
 
     This is an async function so that the FAILED status update can be awaited
     directly when called from an async FastAPI route handler.  Calling
@@ -180,7 +162,7 @@ async def dispatch_document_processing(
     raises RuntimeError; awaiting _mark_document_failed avoids that entirely.
 
     Returns:
-        Execution mode: 'CELERY' or 'LOCAL_ASYNC'
+        Execution mode: 'CELERY' or 'UNAVAILABLE'
     """
     doc_id_str = str(document_id)
     college_id_str = str(college_id)
@@ -190,42 +172,15 @@ async def dispatch_document_processing(
         logger.info("Queued document %s into Celery distributed queue", doc_id_str)
         return "CELERY"
     except Exception as err:
-        logger.warning(
-            "Broker unavailable — falling back to LOCAL_ASYNC for document %s: %s",
-            doc_id_str,
-            str(err),
-        )
-
-        # Broker is down — fall back to FastAPI BackgroundTasks (LOCAL_ASYNC).
-        # Do NOT mark the document as FAILED here: the background task is about to
-        # run and will correctly set PROCESSING → PENDING_REVIEW (or FAILED on its
-        # own error). Marking FAILED before the task executes caused documents to
-        # appear permanently stuck even when LOCAL_ASYNC processing succeeds.
-        if background_tasks:
-            background_tasks.add_task(
-                _run_async_document_processing, document_id, college_id
-            )
-            logger.info(
-                "Document %s queued for LOCAL_ASYNC processing via BackgroundTasks",
-                doc_id_str,
-            )
-            return "LOCAL_ASYNC"
-
-        # No BackgroundTasks context available — mark FAILED only now since there
-        # is genuinely no mechanism to process this document.
         logger.error(
-            "Broker unavailable and no BackgroundTasks context — document %s cannot be processed",
+            "Celery dispatch failed for document %s (%s). No in-process fallback will run.",
             doc_id_str,
+            type(err).__name__,
+            exc_info=True,
         )
-        try:
-            await _mark_document_failed(
-                document_id,
-                college_id,
-                "Broker unavailable and no background task context: document could not be processed",
-            )
-        except Exception:
-            logger.exception(
-                "Could not update document %s status to FAILED after total dispatch failure",
-                doc_id_str,
-            )
-        return "LOCAL_ASYNC"
+        await _mark_document_failed(
+            document_id,
+            college_id,
+            "The durable task queue is unavailable; document processing was not started.",
+        )
+        return "UNAVAILABLE"

@@ -1,16 +1,27 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { ChatMessageData } from "@/services/chat-service";
+import { useEffect, useRef, useState } from "react";
+import {
+  ChatMessageData,
+  SimilarConversationSuggestionData,
+  chatService,
+  hasDuplicateUserQuestion,
+} from "@/services/chat-service";
+import en from "@/locales/en.json";
+import hi from "@/locales/hi.json";
+import gu from "@/locales/gu.json";
 import { ChatHeader } from "./ChatHeader";
 import { ChatMessage } from "./ChatMessage";
 import { ChatInput } from "./ChatInput";
 import { TypingIndicator } from "./TypingIndicator";
+import { FollowUpSuggestions } from "./FollowUpSuggestions";
 import { SupportedLanguage } from "@/hooks/use-translation";
 
 interface ChatWindowProps {
+  collegeId: string;
   collegeName: string;
   messages: ChatMessageData[];
+  conversationSummary?: string | null;
   isLoading: boolean;
   onSendMessage: (text: string) => void;
   onRegenerateAnswer?: () => void;
@@ -21,11 +32,21 @@ interface ChatWindowProps {
   onOpenSwitchCollege?: () => void;
   onConfirmSwitch?: (targetCollegeId: string, pendingQuestion: string, messageId: string) => void;
   onStayWithCollege?: (messageId: string, currentCollegeName: string) => void;
+  canSaveAnswers?: boolean;
+  onToggleSavedAnswer?: (messageId: string, isSaved: boolean) => void;
+  similarConversationSuggestions?: SimilarConversationSuggestionData[];
+  similarConversationCheckLoading?: boolean;
+  similarConversationCheckError?: boolean;
+  onOpenSimilarConversation?: (suggestion: SimilarConversationSuggestionData) => void;
 }
 
+type GreetingKey = "greetingMorning" | "greetingAfternoon" | "greetingEvening" | "greetingLateNight";
+
 export function ChatWindow({
+  collegeId,
   collegeName,
   messages,
+  conversationSummary,
   isLoading,
   onSendMessage,
   onRegenerateAnswer,
@@ -36,13 +57,126 @@ export function ChatWindow({
   onOpenSwitchCollege,
   onConfirmSwitch,
   onStayWithCollege,
+  canSaveAnswers,
+  onToggleSavedAnswer,
+  similarConversationSuggestions = [],
+  similarConversationCheckLoading = false,
+  similarConversationCheckError = false,
+  onOpenSimilarConversation,
 }: ChatWindowProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [greetingKey, setGreetingKey] = useState<GreetingKey | null>(null);
+  const [starterQuestions, setStarterQuestions] = useState<string[]>([]);
+  const [starterQuestionsLoading, setStarterQuestionsLoading] = useState(false);
+  const [starterQuestionsError, setStarterQuestionsError] = useState(false);
+  const [activityVersion, setActivityVersion] = useState(0);
+  const [showInactivityNudge, setShowInactivityNudge] = useState(false);
+  const [pendingDuplicateQuestion, setPendingDuplicateQuestion] = useState<string | null>(null);
+  const localizedChat = currentLang === "hi" ? hi.chat : currentLang === "gu" ? gu.chat : en.chat;
+
+  useEffect(() => {
+    const updateGreeting = () => {
+      const hour = new Date().getHours();
+      setGreetingKey(
+        hour >= 5 && hour < 12
+          ? "greetingMorning"
+          : hour >= 12 && hour < 17
+            ? "greetingAfternoon"
+            : hour >= 17 && hour < 22
+              ? "greetingEvening"
+              : "greetingLateNight"
+      );
+    };
+    updateGreeting();
+    const timer = window.setInterval(updateGreeting, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!collegeId) {
+      setStarterQuestions([]);
+      setStarterQuestionsLoading(false);
+      setStarterQuestionsError(false);
+      return;
+    }
+
+    let cancelled = false;
+    setStarterQuestions([]);
+    setStarterQuestionsLoading(true);
+    setStarterQuestionsError(false);
+    void chatService
+      .getStarterQuestions(collegeId, currentLang)
+      .then((result) => {
+        if (cancelled) return;
+        if (!result.success || !result.data) {
+          setStarterQuestionsError(true);
+          return;
+        }
+        setStarterQuestions(result.data.questions);
+      })
+      .catch(() => {
+        if (!cancelled) setStarterQuestionsError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setStarterQuestionsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [collegeId, currentLang]);
 
   // Auto-scroll on new messages or loading state change
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isLoading]);
+  }, [messages, isLoading, showInactivityNudge]);
+
+  const noteUserActivity = () => {
+    setShowInactivityNudge(false);
+    setActivityVersion((version) => version + 1);
+  };
+  const sendMessage = (text: string) => {
+    noteUserActivity();
+    if (hasDuplicateUserQuestion(messages, text)) {
+      setPendingDuplicateQuestion(text);
+      return;
+    }
+    setPendingDuplicateQuestion(null);
+    onSendMessage(text);
+  };
+
+  useEffect(() => {
+    setPendingDuplicateQuestion(null);
+  }, [collegeId, messages]);
+
+  const resendDuplicateQuestion = () => {
+    if (!pendingDuplicateQuestion) return;
+    const question = pendingDuplicateQuestion;
+    setPendingDuplicateQuestion(null);
+    noteUserActivity();
+    onSendMessage(question);
+  };
+  const hasAssistantMessage = messages.some((message) => message.sender_role === "assistant");
+
+  useEffect(() => {
+    if (!hasAssistantMessage || isLoading || starterQuestions.length === 0) {
+      setShowInactivityNudge(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => setShowInactivityNudge(true), 180_000);
+    return () => window.clearTimeout(timer);
+  }, [activityVersion, hasAssistantMessage, isLoading, starterQuestions.length]);
+
+  // Find the last assistant message that has follow-up suggestions
+  const lastAssistantIdx = messages.reduceRight(
+    (found, msg, idx) =>
+      found === -1 && msg.sender_role === "assistant" ? idx : found,
+    -1
+  );
+  const lastAssistantMsg = lastAssistantIdx !== -1 ? messages[lastAssistantIdx] : null;
+  const followUpSuggestions =
+    lastAssistantMsg?.follow_up_suggestions ?? [];
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#0B0B0D] overflow-hidden">
@@ -55,6 +189,15 @@ export function ChatWindow({
         onOpenSupport={onOpenSupport}
         onOpenSwitchCollege={onOpenSwitchCollege}
       />
+
+      {conversationSummary && (
+        <details className="mx-auto mt-3 w-[calc(100%-2rem)] max-w-4xl rounded-xl border border-[#2A2A30] bg-[#111114] px-4 py-3 text-sm text-[#D4D4D8]">
+          <summary className="cursor-pointer font-medium text-[#F5F5F5]">
+            {localizedChat.conversationSummary}
+          </summary>
+          <p className="mt-2 whitespace-pre-wrap leading-relaxed">{conversationSummary}</p>
+        </details>
+      )}
 
       {/* Messages Scroll View or Centered Welcome Screen */}
       <div className="flex-1 overflow-y-auto px-4 py-6 max-w-4xl w-full mx-auto flex flex-col">
@@ -164,6 +307,13 @@ export function ChatWindow({
             </div>
 
             {/* Exact Required Welcome Heading */}
+            {greetingKey && (
+              <p className="text-sm font-medium text-[#A5B4FC] mb-2">
+                {localizedChat.greetingWithCollege
+                  .replace("{greeting}", localizedChat[greetingKey])
+                  .replace("{college}", collegeName)}
+              </p>
+            )}
             <h1 className="text-2xl sm:text-3xl font-bold text-[#F5F5F5] tracking-tight mb-2">
               Which college information do you want?
             </h1>
@@ -172,19 +322,133 @@ export function ChatWindow({
             <p className="text-sm text-[#A1A1AA] max-w-lg mx-auto leading-relaxed">
               Ask anything about your college, like fees, admission, facilities and more.
             </p>
+            {collegeName && collegeId && (
+              <div className="mt-6 max-w-2xl">
+                <p className="text-xs text-[#A1A1AA] mb-2">{localizedChat.starterQuestionsTitle}</p>
+                {starterQuestionsLoading && (
+                  <p className="text-xs text-[#A1A1AA]" role="status">
+                    {localizedChat.starterQuestionsLoading}
+                  </p>
+                )}
+                {starterQuestionsError && (
+                  <p className="text-xs text-red-300" role="alert">
+                    {localizedChat.starterQuestionsLoadError}
+                  </p>
+                )}
+                {!starterQuestionsLoading && !starterQuestionsError && starterQuestions.length === 0 && (
+                  <p className="text-xs text-[#A1A1AA]" role="status">
+                    {localizedChat.starterQuestionsUnavailable}
+                  </p>
+                )}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {starterQuestions.map((question) => (
+                    <button
+                      key={question}
+                      type="button"
+                      onClick={() => sendMessage(question)}
+                      disabled={isLoading}
+                      className="rounded-full border border-[#6366F1]/30 bg-[#6366F1]/10 px-3 py-1.5 text-xs text-[#C7D2FE] hover:bg-[#6366F1]/20 disabled:opacity-50 transition"
+                    >
+                      {question}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex-1">
-            {messages.map((msg) => (
-              <ChatMessage
-                key={msg.id}
-                message={msg}
-                onRegenerate={onRegenerateAnswer}
-                lang={currentLang}
-                onConfirmSwitch={onConfirmSwitch}
-                onStayWithCollege={onStayWithCollege}
-              />
+            {(similarConversationCheckLoading ||
+              similarConversationCheckError ||
+              similarConversationSuggestions.length > 0) && (
+              <aside
+                className="mb-4 rounded-xl border border-[#6366F1]/25 bg-[#6366F1]/10 p-4"
+                aria-live="polite"
+                role={similarConversationCheckError ? "alert" : "status"}
+              >
+                <p className="mb-2 text-sm font-medium text-[#C7D2FE]">
+                  {localizedChat.previousTopicsTitle}
+                </p>
+                {similarConversationCheckLoading && (
+                  <p className="text-xs text-[#A1A1AA]">
+                    {localizedChat.checkingPreviousTopics}
+                  </p>
+                )}
+                {similarConversationCheckError && (
+                  <p className="text-xs text-amber-200">
+                    {localizedChat.previousTopicsCheckError}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  {similarConversationSuggestions.map((suggestion) => (
+                    <div
+                      key={suggestion.session_id}
+                      className="rounded-lg border border-[#2A2A30] bg-[#111114]/70 p-3"
+                    >
+                      <p className="mb-2 text-xs text-[#D4D4D8]">
+                        {localizedChat.similarPreviousQuestion}: “{suggestion.matched_question}”
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSimilarConversation?.(suggestion)}
+                        className="text-left text-xs font-medium text-[#A5B4FC] underline decoration-[#6366F1]/50 underline-offset-2 hover:text-white"
+                      >
+                        {suggestion.session_title}
+                        {suggestion.archived_at
+                          ? ` · ${localizedChat.archivedConversationLabel}`
+                          : ""}
+                        {" · "}
+                        {localizedChat.openPreviousConversation}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </aside>
+            )}
+            {messages.map((msg, idx) => (
+              <div key={msg.id}>
+                <ChatMessage
+                  message={msg}
+                  onRegenerate={onRegenerateAnswer}
+                  lang={currentLang}
+                  onConfirmSwitch={onConfirmSwitch}
+                  onStayWithCollege={onStayWithCollege}
+                  onToggleSaved={canSaveAnswers ? onToggleSavedAnswer : undefined}
+                />
+                {/* Show follow-up chips after the last assistant message, only when not loading */}
+                {!isLoading &&
+                  msg.sender_role === "assistant" &&
+                  idx === messages.length - 1 &&
+                  (msg.follow_up_suggestions ?? []).length > 0 && (
+                    <FollowUpSuggestions
+                      suggestions={msg.follow_up_suggestions!}
+                      onSelect={sendMessage}
+                      isLoading={isLoading}
+                    />
+                  )}
+              </div>
             ))}
+            {showInactivityNudge && (
+              <div
+                className="my-4 rounded-xl border border-[#6366F1]/30 bg-[#6366F1]/10 p-4"
+                role="status"
+              >
+                <p className="mb-3 text-sm text-[#C7D2FE]">{localizedChat.inactivityNudge}</p>
+                <div className="flex flex-wrap gap-2">
+                  {starterQuestions.map((question) => (
+                    <button
+                      key={question}
+                      type="button"
+                      onClick={() => sendMessage(question)}
+                      disabled={isLoading}
+                      className="rounded-full border border-[#6366F1]/30 bg-[#6366F1]/10 px-3 py-1.5 text-xs text-[#C7D2FE] hover:bg-[#6366F1]/20 disabled:opacity-50 transition"
+                    >
+                      {question}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {isLoading && <TypingIndicator />}
             <div ref={bottomRef} />
           </div>
@@ -192,8 +456,31 @@ export function ChatWindow({
       </div>
 
       {/* Fixed Chat Input Form at Bottom */}
+      {pendingDuplicateQuestion && (
+        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-3 text-sm" role="status">
+          <span className="text-[#D4D4D8]">{localizedChat.duplicateQuestionPrompt}</span>
+          <div className="flex shrink-0 gap-2">
+            <button
+              type="button"
+              onClick={resendDuplicateQuestion}
+              disabled={isLoading}
+              className="rounded-lg bg-[#6366F1] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#4F46E5] disabled:opacity-50"
+            >
+              {localizedChat.sendAgain}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingDuplicateQuestion(null)}
+              className="rounded-lg border border-[#2A2A30] px-3 py-1.5 text-xs text-[#D4D4D8] hover:bg-[#1F1F23]"
+            >
+              {localizedChat.dismissDuplicate}
+            </button>
+          </div>
+        </div>
+      )}
       <ChatInput
-        onSendMessage={onSendMessage}
+        onSendMessage={sendMessage}
+        onUserActivity={noteUserActivity}
         isLoading={isLoading}
         lang={currentLang}
         placeholder="Ask a question about your college..."

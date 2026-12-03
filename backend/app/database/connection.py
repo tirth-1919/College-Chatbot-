@@ -4,9 +4,9 @@ Provides two engines:
   - ``async_engine``  — Least-privilege ``college_app_user`` role used by all FastAPI
                         request pipelines and background tasks.  RLS is enforced
                         because this role has NOBYPASSRLS.
-  - ``admin_engine``  — Administrative ``postgres`` role used ONLY by Alembic
-                        migration scripts that must bypass RLS (e.g. applying
-                        migrations, seeding).  Never injected into request sessions.
+  - ``sync_engine``   — Synchronous engine for migration tooling. In production
+                        it uses the validated application-role URL; it is never
+                        injected into request sessions.
 
 A SQLAlchemy connection-pool ``checkin`` listener runs ``RESET ALL`` on every
 connection returned to the pool, guaranteeing that tenant GUCs
@@ -21,6 +21,7 @@ import sys
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncConnection, create_async_engine
+from sqlalchemy.pool import NullPool
 from app.core.config import settings
 from app.core.logging import logger
 
@@ -30,14 +31,25 @@ from app.core.logging import logger
 # Used by ALL FastAPI route sessions.  RLS is fully enforced.
 # ---------------------------------------------------------------------------
 try:
-    async_engine: AsyncEngine = create_async_engine(
-        settings.DATABASE_APP_ROLE_URL,
-        echo=settings.DEBUG,
-        pool_size=10,
-        max_overflow=20,
-        pool_pre_ping=True,
-        pool_recycle=300,
-    )
+    if settings.ENVIRONMENT.strip().lower() == "test":
+        # Pytest uses function-scoped event loops. A pooled asyncpg connection
+        # can otherwise cross loop boundaries on Windows and fail during
+        # teardown; test connections are cheap and must be strictly isolated.
+        async_engine: AsyncEngine = create_async_engine(
+            settings.DATABASE_APP_ROLE_URL,
+            echo=settings.DEBUG,
+            poolclass=NullPool,
+            pool_pre_ping=True,
+        )
+    else:
+        async_engine = create_async_engine(
+            settings.DATABASE_APP_ROLE_URL,
+            echo=settings.DEBUG,
+            pool_size=10,
+            max_overflow=20,
+            pool_pre_ping=True,
+            pool_recycle=300,
+        )
     logger.info("Async application engine initialised (college_app_user, RLS enforced).")
 except Exception as err:
     logger.critical(
@@ -65,8 +77,7 @@ def _reset_connection_on_checkin(dbapi_connection, connection_record):
 
 
 # ---------------------------------------------------------------------------
-# Synchronous Admin Engine — postgres role (BYPASSRLS)
-# Used ONLY by Alembic CLI migrations.  Never bound to FastAPI sessions.
+# Synchronous Migration Engine — never bound to FastAPI request sessions.
 # ---------------------------------------------------------------------------
 try:
     sync_engine = create_engine(
@@ -74,7 +85,7 @@ try:
         echo=settings.DEBUG,
         pool_pre_ping=True,
     )
-    logger.info("Sync admin engine initialised (postgres, Alembic-only).")
+    logger.info("Synchronous migration engine initialised.")
 except Exception as err:
     logger.critical(
         "FATAL: Failed to initialise PostgreSQL sync admin engine: %s",

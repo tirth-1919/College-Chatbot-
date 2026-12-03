@@ -34,7 +34,7 @@ import contextlib
 import hashlib
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -64,11 +64,32 @@ def test_chat_response_does_not_expose_provider_switch_reasons():
     assert "fallback_reason" not in response.model_dump()
 
 
+def test_chat_response_hides_internal_evidence_chunk_ids():
+    response = ChatMessageResponse.model_validate({
+        "id": uuid.uuid4(),
+        "session_id": uuid.uuid4(),
+        "sender_role": "assistant",
+        "message_text": "Verified answer",
+        "is_verified": True,
+        "answer_source_type": "OFFICIAL_WEBSITE",
+        "source_citations": [{
+            "title": "Admissions",
+            "evidence_chunk_ids": [str(uuid.uuid4())],
+        }],
+        "token_count": 2,
+        "created_at": datetime.now(timezone.utc),
+    })
+
+    assert response.source_citations == [{"title": "Admissions"}]
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_chat_session(college_id, user_id=None, title="New Conversation", language="en"):
+def make_chat_session(
+    college_id, user_id=None, title="New Conversation", language="en", messages=None
+):
     """A lightweight stand-in for ChatSession used only to feed the handler."""
     cs = MagicMock()
     cs.college_id = college_id
@@ -79,6 +100,7 @@ def make_chat_session(college_id, user_id=None, title="New Conversation", langua
     )
     cs.session_title = title
     cs.language = language
+    cs.messages = messages or []
     return cs
 
 
@@ -124,7 +146,8 @@ _NO_RELIABLE_RAG_RESULT = {
 
 @contextlib.contextmanager
 def _chat_env(*, chat_session, rag_result, college_header=None,
-              get_session_returns="SENTINEL", create_side_effect=None):
+              get_session_returns="SENTINEL", create_side_effect=None,
+              assistant_count=1):
     """Patches every DB / AI / RLS dependency of send_chat_message.
 
     Yields a namespace carrying an ordered call log plus the individual mocks.
@@ -161,6 +184,7 @@ def _chat_env(*, chat_session, rag_result, college_header=None,
     get_session_mock = AsyncMock(return_value=gs_returns)
     college_mock = MagicMock()
     get_college_mock = AsyncMock(return_value=college_mock)
+    record_unanswered_mock = AsyncMock()
 
     rag_mock = MagicMock()
     rag_mock.answer_question = AsyncMock(return_value=rag_result)
@@ -189,13 +213,19 @@ def _chat_env(*, chat_session, rag_result, college_header=None,
             patch("app.services.tenant_service.TenantService.get_active_college",
                   new=_validate_college), \
             patch("app.api.v1.chat.ChatRepository.create_message", create_mock), \
+            patch("app.api.v1.chat.ChatRepository.record_unanswered_question",
+                  record_unanswered_mock), \
+            patch("app.api.v1.chat.ChatRepository.count_assistant_messages",
+                  new=AsyncMock(return_value=assistant_count)), \
             patch("app.api.v1.chat.ChatRepository.update_session", update_mock), \
             patch("app.api.v1.chat.ChatRepository.get_session", get_session_mock), \
             patch("app.api.v1.chat.CollegeRepository.get_by_id", get_college_mock), \
+            patch("app.api.v1.chat.answer_structured_question", new=AsyncMock(return_value=None)), \
             patch("app.api.v1.chat.rag_service", rag_mock):
         yield SimpleNamespace(
             log=log, set_rls=set_rls_mock, create=create_mock, update=update_mock,
             get_session=get_session_mock, get_college=get_college_mock, rag=rag_mock,
+            record_unanswered=record_unanswered_mock,
             college=college_mock, request=request, session=session,
         )
 
@@ -389,7 +419,7 @@ async def test_user_message_insertion_sets_tenant_context_first():
     user_msg = creates[0]
     assert user_msg.sender_role == "user"
     assert user_msg.message_text == "What is the tuition fee?"
-    assert user_msg.answer_source_type == "OFFICIAL_WEBSITE"
+    assert user_msg.answer_source_type == "NO_RELIABLE_INFORMATION"
 
     ctx = _rls_before(env, 0)
     assert ctx is not None, "user message inserted without a preceding set_rls_context"
@@ -427,6 +457,113 @@ async def test_assistant_message_insertion_re_establishes_tenant_context():
     assert ctx["user_id"] == user_id
 
 
+@pytest.mark.asyncio
+async def test_send_reuses_prior_answer_only_after_current_evidence_check():
+    college_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    evidence_id = uuid.uuid4()
+    prior_time = datetime.now(timezone.utc)
+    prior_question = SimpleNamespace(
+        id=uuid.uuid4(),
+        sender_role="user",
+        message_text="When is the admission deadline?",
+        created_at=prior_time,
+    )
+    prior_answer = SimpleNamespace(
+        id=uuid.uuid4(),
+        sender_role="assistant",
+        message_text="The verified deadline is listed on the admissions page.",
+        created_at=prior_time + timedelta(seconds=1),
+        is_verified=True,
+        answer_source_type="OFFICIAL_WEBSITE",
+        source_citations=[{
+            "title": "Admissions",
+            "evidence_chunk_ids": [str(evidence_id)],
+        }],
+        token_count=12,
+        model_used="gemini-1.5-flash",
+        actual_model="gemini-1.5-flash",
+    )
+    chat_session = make_chat_session(
+        college_id=college_id,
+        user_id=user_id,
+        messages=[prior_question, prior_answer],
+    )
+
+    with _chat_env(chat_session=chat_session, rag_result=_rag_result()) as env, patch(
+        "app.api.v1.chat.ChatRepository.list_current_knowledge_evidence_ids",
+        new=AsyncMock(return_value={evidence_id}),
+    ) as evidence_check:
+        response = await send_chat_message(
+            uuid.uuid4(),
+            SendMessageRequest(message_text="What is the deadline for admission?"),
+            env.request,
+            make_user(user_id, "STUDENT"),
+            env.session,
+        )
+
+    assistant_msg = _create_messages(env)[1]
+    evidence_check.assert_awaited_once_with(college_id, {evidence_id})
+    env.rag.answer_question.assert_not_awaited()
+    env.record_unanswered.assert_not_awaited()
+    assert assistant_msg.message_text == prior_answer.message_text
+    assert assistant_msg.answer_mode == "REUSED_VERIFIED"
+    assert assistant_msg.actual_provider == "VERIFIED_REUSE"
+    assert response.data.answer_mode == "REUSED_VERIFIED"
+    assert "evidence_chunk_ids" not in response.data.source_citations[0]
+
+
+@pytest.mark.asyncio
+async def test_send_generates_a_new_answer_when_prior_evidence_is_stale():
+    college_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    evidence_id = uuid.uuid4()
+    prior_time = datetime.now(timezone.utc)
+    prior_question = SimpleNamespace(
+        id=uuid.uuid4(),
+        sender_role="user",
+        message_text="When is the admission deadline?",
+        created_at=prior_time,
+    )
+    prior_answer = SimpleNamespace(
+        id=uuid.uuid4(),
+        sender_role="assistant",
+        message_text="Old admissions answer.",
+        created_at=prior_time + timedelta(seconds=1),
+        is_verified=True,
+        answer_source_type="OFFICIAL_WEBSITE",
+        source_citations=[{
+            "title": "Admissions",
+            "evidence_chunk_ids": [str(evidence_id)],
+        }],
+        token_count=4,
+        model_used="gemini-1.5-flash",
+        actual_model="gemini-1.5-flash",
+    )
+    chat_session = make_chat_session(
+        college_id=college_id,
+        user_id=user_id,
+        messages=[prior_question, prior_answer],
+    )
+
+    with _chat_env(chat_session=chat_session, rag_result=_rag_result()) as env, patch(
+        "app.api.v1.chat.ChatRepository.list_current_knowledge_evidence_ids",
+        new=AsyncMock(return_value=set()),
+    ) as evidence_check:
+        response = await send_chat_message(
+            uuid.uuid4(),
+            SendMessageRequest(message_text="What is the deadline for admission?"),
+            env.request,
+            make_user(user_id, "STUDENT"),
+            env.session,
+        )
+
+    evidence_check.assert_awaited_once_with(college_id, {evidence_id})
+    env.rag.answer_question.assert_awaited_once()
+    assert _create_messages(env)[1].answer_mode == "COLLEGE_KNOWLEDGE"
+    assert response.data.message_text != prior_answer.message_text
+
+
 # ---------------------------------------------------------------------------
 # 3. NO_RELIABLE_INFORMATION insertion
 # ---------------------------------------------------------------------------
@@ -452,9 +589,42 @@ async def test_no_reliable_information_response_is_persisted():
     assert assistant_msg.sender_role == "assistant"
     assert assistant_msg.answer_source_type == "NO_RELIABLE_INFORMATION"
     assert assistant_msg.is_verified is False
+    env.record_unanswered.assert_awaited_once()
+    assert env.record_unanswered.await_args.kwargs["message_id"] == creates[0].id
+    assert env.record_unanswered.await_args.kwargs["session_id"] == creates[0].session_id
     assert assistant_msg.actual_provider == "UNAVAILABLE"
     assert assistant_msg.answer_mode == "UNAVAILABLE"
     assert assistant_msg.attempt_count == 3
+
+
+@pytest.mark.asyncio
+async def test_tenth_assistant_message_queues_conversation_summary():
+    college_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+    chat_session = make_chat_session(college_id=college_id, user_id=None)
+    with (
+        _chat_env(
+            chat_session=chat_session,
+            rag_result=_rag_result(),
+            assistant_count=10,
+        ) as env,
+        patch(
+            "app.api.v1.chat.generate_conversation_summary_task.apply_async"
+        ) as enqueue_summary,
+    ):
+        await send_chat_message(
+            session_id,
+            SendMessageRequest(message_text="question"),
+            env.request,
+            None,
+            env.session,
+            visitor_token=TEST_VISITOR_TOKEN,
+        )
+
+    enqueue_summary.assert_called_once_with(
+        args=[str(college_id), str(session_id), 10],
+        countdown=5,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -717,6 +887,7 @@ def test_ai_provider_event_orm_maps_canonical_telemetry_table():
     assert cols == {
         "id", "config_id", "event_type", "latency_ms",
         "prompt_tokens", "completion_tokens", "error_message", "created_at",
+        "provider_name", "model_name",
     }
     # FK to ai_provider_configs, matching the canonical SQL definition.
     fk = list(AIProviderEvent.__table__.c["config_id"].foreign_keys)[0]

@@ -5,9 +5,11 @@ Handles chat session lifecycle, messaging turns, citation grounding, and feedbac
 
 import hashlib
 import hmac
+import logging
 import secrets
 import uuid
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Security, status, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -20,6 +22,17 @@ from app.repositories.chat_repository import ChatRepository
 from app.repositories.college_repository import CollegeRepository
 from app.services.rag_service import rag_service
 from app.services.academic_service import answer_structured_question
+from app.services.session_title_service import generate_session_title
+from app.services.starter_question_service import get_starter_questions
+from app.services.unanswered_question_service import unanswered_question_key
+from app.services.question_similarity_service import find_similar_previous_questions
+from app.services.conversation_reuse_service import (
+    find_reusable_prior_answer,
+    reusable_evidence_ids,
+)
+from app.services.answer_quality_service import should_sample_answer_quality
+from app.tasks.answer_quality_tasks import evaluate_answer_quality_task
+from app.tasks.conversation_summary_tasks import generate_conversation_summary_task
 from app.schemas.chat import (
     CreateSessionRequest,
     RenameSessionRequest,
@@ -27,12 +40,21 @@ from app.schemas.chat import (
     SendMessageRequest,
     ChatMessageResponse,
     ChatSessionResponse,
+    ChatSessionSummaryResponse,
+    SavedChatAnswerResponse,
+    SimilarQuestionRequest,
+    SimilarConversationSuggestionResponse,
     FeedbackRequest,
     FeedbackResponse,
+    StarterQuestionsResponse,
 )
 from app.schemas.common import APIResponse
 from app.dependencies.auth import bearer_scheme, get_current_user
 from app.services.tenant_service import TenantService
+from app.middleware.rate_limit import rate_limit
+from app.core.config import settings
+
+logger = logging.getLogger("college_chatbot.api.chat")
 
 
 async def get_optional_chat_user(
@@ -157,6 +179,88 @@ async def _set_chat_context(
 router = APIRouter(prefix="/chat", tags=["Student AI Chatbot"])
 
 
+@router.get(
+    "/starter-questions",
+    response_model=APIResponse[StarterQuestionsResponse],
+    summary="Get college-specific starter questions",
+)
+async def get_college_starter_questions(
+    request: Request,
+    language: Literal["en", "hi", "gu", "hinglish"] = Query("en"),
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Return localized prompts derived from the selected college's approved knowledge."""
+    college_id = _requested_college_id(request)
+    await _set_chat_context(session, college_id, current_user)
+    college = await CollegeRepository(session).get_by_id(college_id)
+    if not college:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active and approved college institution required for suggestions.",
+        )
+    questions = await get_starter_questions(
+        session,
+        college_id,
+        college.name,
+        language,
+    )
+    return APIResponse(
+        success=True,
+        message="College-specific starter questions retrieved.",
+        data=StarterQuestionsResponse(questions=questions),
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/similar-questions",
+    response_model=APIResponse[List[SimilarConversationSuggestionResponse]],
+    summary="Find similar questions in the signed-in student's history",
+    dependencies=[Depends(rate_limit(max_requests=20, window_seconds=60))],
+)
+async def find_similar_chat_questions(
+    session_id: uuid.UUID,
+    req: SimilarQuestionRequest,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+):
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to search your previous conversations.",
+        )
+    if current_user.role != "STUDENT":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only students can search their previous conversations.",
+        )
+
+    college_id = _requested_college_id(request)
+    await _set_chat_context(session, college_id, current_user, None)
+    repository = ChatRepository(session)
+    current_session = await repository.get_session_summary(session_id)
+    if current_session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    _assert_session_college(current_session, college_id)
+    _assert_session_ownership(current_session, current_user)
+
+    previous_questions = await repository.list_previous_user_questions(
+        current_user.id,
+        college_id,
+        session_id,
+    )
+    suggestions = find_similar_previous_questions(req.question, previous_questions)
+    return APIResponse(
+        success=True,
+        message="Similar questions retrieved from your previous conversations",
+        data=[
+            SimilarConversationSuggestionResponse.model_validate(suggestion)
+            for suggestion in suggestions
+        ],
+    )
+
+
 @router.post(
     "/sessions",
     response_model=APIResponse[ChatSessionResponse],
@@ -228,10 +332,11 @@ async def create_chat_session(
 async def list_chat_sessions(
     request: Request,
     college_id: Optional[uuid.UUID] = Query(None, description="Optional filter by college"),
+    archived_only: bool = Query(False, description="Return archived conversations only"),
     current_user: Optional[User] = Depends(get_optional_chat_user),
     session: AsyncSession = Depends(get_db),
 ):
-    """Retrieves active conversational threads belonging to the student (or empty for anonymous)."""
+    """Returns the selected active or archived conversation history view."""
     requested_college_id = _requested_college_id(request)
     if college_id is not None and college_id != requested_college_id:
         raise HTTPException(
@@ -246,11 +351,47 @@ async def list_chat_sessions(
             data=[],
         )
     chat_repo = ChatRepository(session)
-    sessions = await chat_repo.list_user_sessions(current_user.id, college_id=requested_college_id)
+    sessions = await chat_repo.list_user_sessions(
+        current_user.id,
+        college_id=requested_college_id,
+        archived_only=archived_only,
+    )
     return APIResponse(
         success=True,
         message=f"Retrieved {len(sessions)} chat sessions",
         data=[ChatSessionResponse.model_validate(s) for s in sessions],
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/restore",
+    response_model=APIResponse[ChatSessionResponse],
+    summary="Restore an archived conversation",
+)
+async def restore_chat_session(
+    session_id: uuid.UUID,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+    visitor_token: Optional[str] = Header(None, alias="X-Chat-Visitor-Token"),
+):
+    """Restores an archived conversation without changing its messages."""
+    requested_college_id = _requested_college_id(request)
+    await _set_chat_context(session, requested_college_id, current_user, visitor_token)
+    chat_repo = ChatRepository(session)
+    chat_session = await chat_repo.get_session(session_id)
+    if not chat_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    _assert_session_college(chat_session, requested_college_id)
+    _assert_session_ownership(chat_session, current_user, visitor_token)
+
+    chat_session.archived_at = None
+    chat_session.updated_at = datetime.now(timezone.utc)
+    restored = await chat_repo.update_session(chat_session)
+    return APIResponse(
+        success=True,
+        message="Conversation restored",
+        data=ChatSessionResponse.model_validate(restored),
     )
 
 
@@ -276,11 +417,154 @@ async def get_session_history(
     _assert_session_college(chat_session, requested_college_id)
     _assert_session_ownership(chat_session, current_user, visitor_token)
 
+    response_data = ChatSessionResponse.model_validate(chat_session)
+    if current_user and response_data.messages:
+        saved_message_ids = await chat_repo.list_saved_message_ids(
+            current_user.id,
+            chat_session.college_id,
+            chat_session.id,
+        )
+        for message in response_data.messages:
+            message.is_saved = message.id in saved_message_ids
+
     return APIResponse(
         success=True,
         message="Chat session history retrieved",
-        data=ChatSessionResponse.model_validate(chat_session),
+        data=response_data,
     )
+
+
+@router.get(
+    "/sessions/{session_id}/summary",
+    response_model=APIResponse[ChatSessionSummaryResponse],
+    summary="Retrieve the latest conversation summary",
+)
+async def get_session_summary(
+    session_id: uuid.UUID,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+    visitor_token: Optional[str] = Header(None, alias="X-Chat-Visitor-Token"),
+):
+    requested_college_id = _requested_college_id(request)
+    await _set_chat_context(session, requested_college_id, current_user, visitor_token)
+    chat_session = await ChatRepository(session).get_session_summary(session_id)
+    if not chat_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    _assert_session_college(chat_session, requested_college_id)
+    _assert_session_ownership(chat_session, current_user, visitor_token)
+    return APIResponse(
+        success=True,
+        message="Conversation summary retrieved",
+        data=ChatSessionSummaryResponse.model_validate(chat_session),
+    )
+
+
+@router.get(
+    "/saved-answers",
+    response_model=APIResponse[List[SavedChatAnswerResponse]],
+    summary="List saved answers for the current student and college",
+)
+async def list_saved_chat_answers(
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+):
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to view saved answers.",
+        )
+    college_id = _requested_college_id(request)
+    await _set_chat_context(session, college_id, current_user, None)
+    repository = ChatRepository(session)
+    saved_rows = await repository.list_saved_answers(current_user.id, college_id)
+    answers = [
+        SavedChatAnswerResponse(
+            created_at=saved_answer.created_at,
+            message=ChatMessageResponse.model_validate(message),
+        )
+        for saved_answer, message in saved_rows
+    ]
+    for answer in answers:
+        answer.message.is_saved = True
+    return APIResponse(
+        success=True,
+        message="Saved answers retrieved",
+        data=answers,
+    )
+
+
+@router.post(
+    "/messages/{message_id}/saved",
+    response_model=APIResponse[bool],
+    summary="Save an assistant answer",
+)
+async def save_chat_answer(
+    message_id: uuid.UUID,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+):
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to save answers.",
+        )
+    college_id = _requested_college_id(request)
+    await _set_chat_context(session, college_id, current_user, None)
+    repository = ChatRepository(session)
+    message = await repository.get_message(message_id)
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
+    if message.sender_role != "assistant":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only assistant answers can be saved.",
+        )
+    chat_session = await repository.get_session_summary(message.session_id)
+    if chat_session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation session not found.")
+    _assert_session_college(chat_session, college_id)
+    _assert_session_ownership(chat_session, current_user, None)
+    await repository.save_answer(current_user.id, college_id, message.id)
+    return APIResponse(success=True, message="Answer saved", data=True)
+
+
+@router.delete(
+    "/messages/{message_id}/saved",
+    response_model=APIResponse[bool],
+    summary="Remove a saved assistant answer",
+)
+async def unsave_chat_answer(
+    message_id: uuid.UUID,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+):
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to manage saved answers.",
+        )
+    college_id = _requested_college_id(request)
+    await _set_chat_context(session, college_id, current_user, None)
+    repository = ChatRepository(session)
+    message = await repository.get_message(message_id)
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found.")
+    if message.sender_role != "assistant":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only assistant answers can be saved.",
+        )
+    chat_session = await repository.get_session_summary(message.session_id)
+    if chat_session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation session not found.")
+    _assert_session_college(chat_session, college_id)
+    _assert_session_ownership(chat_session, current_user, None)
+    await repository.unsave_answer(current_user.id, college_id, message.id)
+    return APIResponse(success=True, message="Answer removed from saved answers", data=False)
 
 
 @router.patch(
@@ -307,12 +591,53 @@ async def rename_chat_session(
     _assert_session_ownership(chat_session, current_user, visitor_token)
 
     chat_session.session_title = req.session_title.strip()
+    chat_session.session_title_customized = True
     updated = await chat_repo.update_session(chat_session)
 
     return APIResponse(
         success=True,
         message="Session title updated",
         data=ChatSessionResponse.model_validate(updated),
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/auto-title",
+    response_model=APIResponse[ChatSessionResponse],
+    summary="Generate a concise title after the first answer",
+)
+async def auto_title_chat_session(
+    session_id: uuid.UUID,
+    request: Request,
+    current_user: Optional[User] = Depends(get_optional_chat_user),
+    session: AsyncSession = Depends(get_db),
+    visitor_token: Optional[str] = Header(None, alias="X-Chat-Visitor-Token"),
+):
+    """Name an untouched conversation from its first completed question."""
+    requested_college_id = _requested_college_id(request)
+    await _set_chat_context(session, requested_college_id, current_user, visitor_token)
+    chat_repo = ChatRepository(session)
+    chat_session = await chat_repo.get_session(session_id)
+    if not chat_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found.")
+    _assert_session_college(chat_session, requested_college_id)
+    _assert_session_ownership(chat_session, current_user, visitor_token)
+
+    if not chat_session.session_title_customized and chat_session.session_title == "New Conversation":
+        first_question = min(
+            (message for message in chat_session.messages if message.sender_role == "user"),
+            key=lambda message: message.created_at,
+            default=None,
+        )
+        has_answer = any(message.sender_role == "assistant" for message in chat_session.messages)
+        if first_question and has_answer:
+            chat_session.session_title = generate_session_title(first_question.message_text)
+            await chat_repo.update_session(chat_session)
+
+    return APIResponse(
+        success=True,
+        message="Session title resolved",
+        data=ChatSessionResponse.model_validate(chat_session),
     )
 
 
@@ -417,6 +742,7 @@ async def delete_chat_session(
     "/sessions/{session_id}/messages",
     response_model=APIResponse[ChatMessageResponse],
     summary="Send message and receive grounded AI answer",
+    dependencies=[Depends(rate_limit(max_requests=30, window_seconds=60))],
 )
 async def send_chat_message(
     session_id: uuid.UUID,
@@ -465,35 +791,61 @@ async def send_chat_message(
     )
     await chat_repo.create_message(user_msg)
 
-    # 2. Update session title if default
-    if chat_session.session_title == "New Conversation":
-        chat_session.session_title = req.message_text.strip()[:40] + ("..." if len(req.message_text) > 40 else "")
-        await chat_repo.update_session(chat_session)
-
-    # 3. RAG Answer Generation with Context Continuity
+    # 2. Reuse a prior verified answer only while every supporting chunk remains current.
     lang = req.language or chat_session.language or "en"
-    structured = await answer_structured_question(
-        session, chat_session.college_id, req.message_text.strip(), getattr(chat_session, "session_title", "")
+    existing_messages = getattr(chat_session, "messages", None)
+    prior_answer = (
+        find_reusable_prior_answer(existing_messages, req.message_text.strip())
+        if isinstance(existing_messages, (list, tuple))
+        else None
     )
-    if structured:
-        rag_result = {
-            "answer_text": structured["message_text"],
-            "is_verified": structured["is_verified"],
-            "answer_source_type": structured["answer_source_type"],
-            "source_citations": structured["source_citations"],
-            "token_count": len(structured["message_text"].split()),
-            "model_used": "Structured College Records",
-            "actual_provider": "STRUCTURED_DATA",
-        }
-    else:
-        rag_result = await rag_service.answer_question(
-            college_id=chat_session.college_id,
-            query=req.message_text.strip(),
-            session=session,
-            language=lang,
-            college=college,
-            session_id=session_id,
+    evidence_ids = (
+        reusable_evidence_ids(prior_answer.source_citations)
+        if prior_answer is not None
+        else None
+    )
+    rag_result = None
+    if prior_answer is not None and evidence_ids:
+        current_evidence_ids = await chat_repo.list_current_knowledge_evidence_ids(
+            chat_session.college_id,
+            evidence_ids,
         )
+        if current_evidence_ids == evidence_ids:
+            rag_result = {
+                "answer_text": prior_answer.message_text,
+                "is_verified": True,
+                "answer_source_type": prior_answer.answer_source_type,
+                "source_citations": list(prior_answer.source_citations),
+                "token_count": prior_answer.token_count,
+                "model_used": prior_answer.model_used,
+                "answer_mode": "REUSED_VERIFIED",
+                "actual_provider": "VERIFIED_REUSE",
+                "actual_model": prior_answer.actual_model,
+            }
+
+    if rag_result is None:
+        structured = await answer_structured_question(
+            session, chat_session.college_id, req.message_text.strip(), getattr(chat_session, "session_title", "")
+        )
+        if structured:
+            rag_result = {
+                "answer_text": structured["message_text"],
+                "is_verified": structured["is_verified"],
+                "answer_source_type": structured["answer_source_type"],
+                "source_citations": structured["source_citations"],
+                "token_count": len(structured["message_text"].split()),
+                "model_used": "Structured College Records",
+                "actual_provider": "STRUCTURED_DATA",
+            }
+        else:
+            rag_result = await rag_service.answer_question(
+                college_id=chat_session.college_id,
+                query=req.message_text.strip(),
+                session=session,
+                language=lang,
+                college=college,
+                session_id=session_id,
+            )
 
     # Prefer actual_model from richer result dict, fall back to model_used
     model_used = rag_result.get("actual_model") or rag_result.get("model_used")
@@ -531,16 +883,66 @@ async def send_chat_message(
     await set_chat_visitor_token(session, visitor_token)
     saved_assistant_msg = await chat_repo.create_message(assistant_msg)
 
+    # Build response — enrich with follow_up_suggestions and detected_language from rag_result
+    # (These fields are not persisted in DB but are injected into the response dict)
+    response_data = ChatMessageResponse.model_validate(saved_assistant_msg)
+    response_data.follow_up_suggestions = rag_result.get("follow_up_suggestions", [])
+    response_data.detected_language = rag_result.get("detected_language")
+    response_data.evidence_confidence = rag_result.get("evidence_confidence")
+
+    if not saved_assistant_msg.is_verified:
+        await chat_repo.record_unanswered_question(
+            college_id=chat_session.college_id,
+            session_id=session_id,
+            message_id=user_msg.id,
+            question_key=unanswered_question_key(user_msg.message_text),
+            question_text=user_msg.message_text,
+        )
+
+    assistant_message_count = await chat_repo.count_assistant_messages(session_id)
+    if settings.CELERY_WORKERS_ENABLED and assistant_message_count >= 10 and assistant_message_count % 10 == 0:
+        try:
+            generate_conversation_summary_task.apply_async(
+                args=[
+                    str(chat_session.college_id),
+                    str(session_id),
+                    assistant_message_count,
+                ],
+                countdown=5,
+            )
+        except Exception:
+            logger.exception(
+                "Could not enqueue conversation summary for session %s.",
+                session_id,
+            )
+
+    if settings.CELERY_WORKERS_ENABLED and should_sample_answer_quality(saved_assistant_msg.id):
+        try:
+            evaluate_answer_quality_task.apply_async(
+                args=[
+                    str(chat_session.college_id),
+                    str(session_id),
+                    str(saved_assistant_msg.id),
+                ],
+                countdown=5,
+            )
+        except Exception:
+            logger.exception(
+                "Could not enqueue sampled answer-quality evaluation for message %s.",
+                saved_assistant_msg.id,
+            )
+
     return APIResponse(
         success=True,
         message="Assistant response generated with citations",
-        data=ChatMessageResponse.model_validate(saved_assistant_msg),
+        data=response_data,
     )
 
 
 @router.post(
     "/sessions/{session_id}/stream",
     summary="Stream AI answer using Server-Sent Events (SSE)",
+    dependencies=[Depends(rate_limit(max_requests=30, window_seconds=60))],
 )
 async def stream_chat_message(
     session_id: uuid.UUID,

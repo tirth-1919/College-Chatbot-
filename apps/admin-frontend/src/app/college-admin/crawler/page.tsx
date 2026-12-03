@@ -46,6 +46,36 @@ export default function CrawlerManagementPage() {
     return job.status === "RUNNING" ? Math.min(95, percent) : percent;
   };
 
+  const getPageName = (page: WebsitePage) => {
+    if (page.title?.trim()) return page.title.trim();
+    try {
+      const segments = new URL(page.url).pathname.split("/").filter(Boolean);
+      const slug = segments.at(-1);
+      if (!slug) return "Home page";
+      return decodeURIComponent(slug)
+        .replace(/[-_]+/g, " ")
+        .replace(/\b\w/g, (character) => character.toUpperCase());
+    } catch {
+      return "Untitled page";
+    }
+  };
+
+  const getEstimatedRemainingTime = (job: CrawlJob) => {
+    const processed = Math.max(0, job.pages_crawled) + Math.max(0, job.pages_failed);
+    const remaining = Math.max(0, job.pages_discovered - processed);
+    const startedAt = job.started_at || job.created_at;
+    const elapsedSeconds = (Date.now() - new Date(startedAt).getTime()) / 1000;
+    if (job.status !== "RUNNING" || processed === 0 || remaining === 0 || elapsedSeconds <= 0) return null;
+
+    const secondsRemaining = Math.ceil((elapsedSeconds / processed) * remaining);
+    if (secondsRemaining < 60) return `~${secondsRemaining}s remaining`;
+    const minutes = Math.ceil(secondsRemaining / 60);
+    if (minutes < 60) return `~${minutes} min remaining`;
+    const hours = Math.floor(minutes / 60);
+    const extraMinutes = minutes % 60;
+    return extraMinutes ? `~${hours}h ${extraMinutes}m remaining` : `~${hours}h remaining`;
+  };
+
   const fetchData = async () => {
     setIsLoading(true);
     try {
@@ -237,8 +267,18 @@ export default function CrawlerManagementPage() {
           <div className="space-y-2">
             {jobs.map((job) => {
               const percent = getJobProgress(job);
+              const estimatedRemainingTime = getEstimatedRemainingTime(job);
               const isSelected = activeJob?.id === job.id;
               const isLive = job.status === "PENDING" || job.status === "RUNNING";
+              const sourceUrl = job.base_url || sources.find((source) => source.id === job.source_id)?.base_url;
+              let sourceName = `Website source ${job.source_id.slice(0, 8)}`;
+              if (sourceUrl) {
+                try {
+                  sourceName = new URL(sourceUrl).hostname.replace(/^www\./i, "") || sourceUrl;
+                } catch {
+                  sourceName = sourceUrl;
+                }
+              }
               return (
                 <button
                   key={job.id}
@@ -249,7 +289,8 @@ export default function CrawlerManagementPage() {
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                     <div className="min-w-0">
-                      <span className="block text-xs font-semibold text-[#F5F5F5] truncate">{job.base_url || `Crawl job ${job.id.slice(0, 8)}`}</span>
+                      <span className="block text-xs font-semibold text-[#F5F5F5] truncate" title={sourceName}>{sourceName}</span>
+                      {sourceUrl && <span className="block text-[10px] text-[#A1A1AA] truncate" title={sourceUrl}>{sourceUrl}</span>}
                       <span className="text-[10px] text-[#71717A] font-mono">{job.id.slice(0, 8)} · {new Date(job.created_at).toLocaleString()}</span>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -274,6 +315,11 @@ export default function CrawlerManagementPage() {
                     <span>{job.status === "PENDING" ? "Waiting for worker" : job.status === "RUNNING" && job.pages_discovered === 0 ? "Discovering pages…" : `${job.pages_crawled + job.pages_failed} / ${job.pages_discovered} pages processed`}</span>
                     <span>{job.pages_crawled} crawled · {job.pages_failed} failed</span>
                   </div>
+                  {estimatedRemainingTime && (
+                    <div className="mt-1 text-[10px] text-[#A1A1AA] font-mono">
+                      Estimated time: {estimatedRemainingTime}
+                    </div>
+                  )}
                   {job.failure_reason && <p className="text-[10px] text-[#EF4444] mt-1 break-words">{job.failure_reason}</p>}
                 </button>
               );
@@ -421,7 +467,7 @@ export default function CrawlerManagementPage() {
                 >
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-[#F5F5F5] truncate max-w-xs">
-                      {p.title || "Untitled Institutional Page"}
+                      {getPageName(p)}
                     </span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#10B981]/10 text-[#10B981] font-mono">
                       HTTP {p.http_status}

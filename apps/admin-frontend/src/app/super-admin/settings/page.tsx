@@ -23,7 +23,7 @@ export default function GlobalSettingsPage() {
     max_pdf_upload_mb: 50,
     rate_limit_per_minute: 60,
     maintenance_mode: false,
-    rag_similarity_threshold: 0.72,
+    rag_similarity_threshold: 0.35,
   });
 
   const [isLoading, setIsLoading] = useState(true);
@@ -73,7 +73,7 @@ export default function GlobalSettingsPage() {
       max_pdf_upload_mb: 50,
       rate_limit_per_minute: 60,
       maintenance_mode: false,
-      rag_similarity_threshold: 0.72,
+      rag_similarity_threshold: 0.35,
     });
   };
 
@@ -191,17 +191,15 @@ export default function GlobalSettingsPage() {
             </div>
             <input
               type="range"
-              min="0.5"
-              max="0.95"
+              min="0"
+              max="1"
               step="0.01"
+              disabled
               value={settings.rag_similarity_threshold}
-              onChange={(e) =>
-                setSettings({ ...settings, rag_similarity_threshold: parseFloat(e.target.value) })
-              }
-              className="w-full accent-[#6366F1]"
+              className="w-full accent-[#6366F1] disabled:cursor-not-allowed disabled:opacity-60"
             />
             <span className="text-[11px] text-[#71717A] block mt-1">
-              Documents scoring below this cosine similarity threshold are discarded to prevent hallucinations (Recommended: 0.70 - 0.78).
+              Set with backend <code>RAG_SIMILARITY_THRESHOLD</code> and restart the service. Evidence checks still apply; evaluate changes against a reviewed question set.
             </span>
           </div>
 

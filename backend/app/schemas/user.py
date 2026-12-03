@@ -10,7 +10,7 @@ class UserResponse(BaseModel):
     """User profile data serialization schema."""
 
     id: uuid.UUID
-    email: EmailStr
+    email: str
     full_name: str
     role: str
     is_verified: bool

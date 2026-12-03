@@ -3,7 +3,7 @@
  * Connects frontend UI to FastAPI Super Admin governance endpoints.
  */
 
-import { adminApiRequest } from "@/lib/api-client";
+import { adminApiRequest, getCachedAdminData } from "@/lib/api-client";
 import {
   DashboardOverview,
   College,
@@ -12,7 +12,10 @@ import {
   PlatformUser,
   AIProviderConfig,
   AIProviderTestResult,
+  GeminiModelHealth,
+  PromptInjectionPatternVersion,
   UsageAnalytics,
+  AnswerQualityAnalytics,
   JobOverview,
   AuditLogItem,
   SupportTicket,
@@ -22,11 +25,19 @@ import {
 
 export const superAdminService = {
   // 1. Dashboard Aggregations
+  getCachedDashboardOverview(): DashboardOverview | null {
+    return getCachedAdminData<DashboardOverview>("/super-admin/dashboard");
+  },
+
   async getDashboardOverview() {
     return adminApiRequest<DashboardOverview>("/super-admin/dashboard");
   },
 
   // 2. Colleges & Tenant Management
+  getCachedColleges(allColleges: boolean = true): College[] | null {
+    return getCachedAdminData<College[]>(`/colleges?all_colleges=${allColleges}`);
+  },
+
   async getColleges(allColleges: boolean = true) {
     return adminApiRequest<College[]>(`/colleges?all_colleges=${allColleges}`);
   },
@@ -197,8 +208,52 @@ export const superAdminService = {
   },
 
   // 6. AI Provider Orchestration
+  getCachedAIProviders(): AIProviderConfig[] | null {
+    return getCachedAdminData<AIProviderConfig[]>("/super-admin/ai-providers");
+  },
+
   async getAIProviders() {
     return adminApiRequest<AIProviderConfig[]>("/super-admin/ai-providers");
+  },
+
+  async getGeminiModelHealth() {
+    return adminApiRequest<{
+      models: GeminiModelHealth[];
+      observation_window_hours: number;
+      health_source: string;
+    }>("/super-admin/ai-model-health");
+  },
+
+  async getPromptInjectionPatterns() {
+    return adminApiRequest<{ patterns: PromptInjectionPatternVersion[] }>(
+      "/super-admin/prompt-injection-patterns"
+    );
+  },
+
+  async getPromptInjectionPatternVersions(patternKey: string) {
+    return adminApiRequest<{ patterns: PromptInjectionPatternVersion[] }>(
+      `/super-admin/prompt-injection-patterns/${patternKey}/versions`
+    );
+  },
+
+  async createPromptInjectionPattern(patternText: string) {
+    return adminApiRequest<PromptInjectionPatternVersion>(
+      "/super-admin/prompt-injection-patterns",
+      {
+        method: "POST",
+        body: JSON.stringify({ pattern_text: patternText, is_active: false }),
+      }
+    );
+  },
+
+  async updatePromptInjectionPattern(
+    patternKey: string,
+    data: { pattern_text?: string; is_active?: boolean }
+  ) {
+    return adminApiRequest<PromptInjectionPatternVersion>(
+      `/super-admin/prompt-injection-patterns/${patternKey}`,
+      { method: "PATCH", body: JSON.stringify(data) }
+    );
   },
 
   async createAIProvider(data: {
@@ -241,7 +296,41 @@ export const superAdminService = {
     );
   },
 
+  async autoSelectFastestModel() {
+    return adminApiRequest<{
+      message: string;
+      active_gemini_priority: string[];
+      active_openai_priority: string[];
+      fastest_gemini_model?: string;
+      fastest_openai_model?: string;
+    }>("/admin/ai-providers/auto-select-fastest", {
+      method: "POST",
+    });
+  },
+
   // 7. Telemetry & Analytics
+  getCachedUsageAnalytics(timeRange: string = "30D"): UsageAnalytics | null {
+    const raw = getCachedAdminData<any>(`/analytics/platform?time_range=${encodeURIComponent(timeRange)}`);
+    if (!raw) return null;
+    const ai = (raw.ai_metrics ?? {}) as Record<string, any>;
+    const colleges = Array.isArray(raw.top_active_colleges) ? raw.top_active_colleges : [];
+    return {
+      total_queries: raw.total_questions_asked ?? 0,
+      total_tokens: ai.total_tokens ?? 0,
+      prompt_tokens: ai.prompt_tokens ?? 0,
+      completion_tokens: ai.completion_tokens ?? 0,
+      average_latency_ms: ai.average_latency_ms ?? 0,
+      fallback_rate_percent: ai.fallback_rate_percent ?? 0,
+      estimated_cost_usd: ai.estimated_cost_usd ?? null,
+      top_colleges: colleges.map((c: Record<string, any>) => ({
+        name: c.name ?? "Unknown",
+        queries: c.queries_count ?? c.queries ?? 0,
+        ...(typeof c.tokens === "number" ? { tokens: c.tokens } : {}),
+      })),
+      source_distribution: raw.source_distribution ?? {},
+    };
+  },
+
   // The platform endpoint (/analytics/platform) is preferred because it serves
   // real, database-backed AI telemetry. It returns a PlatformAnalyticsResponse,
   // though, where token/latency metrics live under `ai_metrics`, the user-question
@@ -265,15 +354,22 @@ export const superAdminService = {
       completion_tokens: ai.completion_tokens ?? 0,
       average_latency_ms: ai.average_latency_ms ?? 0,
       fallback_rate_percent: ai.fallback_rate_percent ?? 0,
-      estimated_cost_usd: ai.estimated_cost_usd ?? 0,
+      estimated_cost_usd: ai.estimated_cost_usd ?? null,
       top_colleges: colleges.map((c: Record<string, any>) => ({
         name: c.name ?? "Unknown",
         queries: c.queries ?? 0,
-        tokens: c.tokens ?? 0,
+        ...(typeof c.tokens === "number" ? { tokens: c.tokens } : {}),
         percent: c.percent ?? 0,
       })),
+      source_distribution: p.source_distribution ?? {},
     };
     return { success: true, message: res.message, data: normalized };
+  },
+
+  async getAnswerQualityAnalytics(timeRange: string = "30D") {
+    return adminApiRequest<AnswerQualityAnalytics>(
+      `/analytics/answer-quality?time_range=${encodeURIComponent(timeRange)}`
+    );
   },
 
   async getPlatformAnalytics(timeRange: string = "30D") {

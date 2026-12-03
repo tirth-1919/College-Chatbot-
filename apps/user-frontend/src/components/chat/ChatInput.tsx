@@ -4,9 +4,17 @@ import { useState, useRef, useEffect } from "react";
 import { Send, CornerDownLeft, Paperclip, X, FileText } from "lucide-react";
 import { VoiceInput } from "./VoiceInput";
 import { SupportedLanguage } from "@/hooks/use-translation";
+import en from "@/locales/en.json";
+import hi from "@/locales/hi.json";
+import gu from "@/locales/gu.json";
+import {
+  detectTypedLanguage,
+  DetectedTypingLanguage,
+} from "@/services/language-detection";
 
 interface ChatInputProps {
   onSendMessage: (text: string) => void;
+  onUserActivity?: () => void;
   isLoading: boolean;
   lang: SupportedLanguage;
   placeholder?: string;
@@ -14,6 +22,7 @@ interface ChatInputProps {
 
 export function ChatInput({
   onSendMessage,
+  onUserActivity,
   isLoading,
   lang,
   placeholder = "Ask a question about your college...",
@@ -22,6 +31,14 @@ export function ChatInput({
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const typedLanguage = detectTypedLanguage(text);
+  const chatLabels = lang === "hi" ? hi.chat : lang === "gu" ? gu.chat : en.chat;
+  const languageLabels: Record<DetectedTypingLanguage, string> = {
+    en: chatLabels.detectedEnglish,
+    hi: chatLabels.detectedHindi,
+    gu: chatLabels.detectedGujarati,
+    hinglish: chatLabels.detectedHinglish,
+  };
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -54,6 +71,7 @@ export function ChatInput({
 
   const handleVoiceTranscript = (transcript: string) => {
     setText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    onUserActivity?.();
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -124,12 +142,23 @@ export function ChatInput({
             ref={textareaRef}
             rows={1}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              onUserActivity?.();
+            }}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             disabled={isLoading}
-            className="w-full pl-4 pr-10 py-3 bg-transparent text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 resize-none focus:outline-none"
+            className="w-full pl-4 pr-10 py-3 pb-7 bg-transparent text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 resize-none focus:outline-none"
           />
+          {typedLanguage && (
+            <div
+              className="absolute left-4 bottom-2 text-[10px] text-[#A1A1AA]/70"
+              aria-live="polite"
+            >
+              {chatLabels.typingLanguage}: {languageLabels[typedLanguage]}
+            </div>
+          )}
           <div className="absolute right-3 bottom-3 text-[10px] text-[#A1A1AA] hidden sm:flex items-center gap-1 opacity-40">
             <span>Enter</span>
             <CornerDownLeft className="h-3 w-3" />
@@ -147,7 +176,7 @@ export function ChatInput({
         </button>
       </form>
       <div className="text-center text-[11px] text-[#A1A1AA]/60 mt-2">
-        AI FAQ Colleges Chatbot provides verified college facts. Never rely on unverified guidance for official admission payments.
+        AI FAQ Chat Bot provides verified college facts. Never rely on unverified guidance for official admission payments.
       </div>
     </div>
   );

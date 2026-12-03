@@ -5,19 +5,27 @@ can only inspect, crawl, upload, review, and configure their assigned institutio
 """
 
 import os
+import hashlib
+import logging
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
+from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.config import settings
 from app.database.session import get_db, set_rls_context
 from app.models.college import College
 from app.models.user import User
 from app.models.website import WebsiteSource, CrawlJob, CrawlEvent, WebsitePage
 from app.models.document import Document, DocumentPage
-from app.models.knowledge import KnowledgeChunk, KnowledgeReview, ExtractedFact
+from app.models.knowledge import (
+    KnowledgeChunk, KnowledgeReview, ExtractedFact,
+    UnansweredQuestionReview, UnansweredQuestionReviewHistory,
+    UnansweredQuestionOccurrence,
+)
 from app.repositories.college_admin_repository import CollegeAdminRepository
 from app.repositories.college_repository import CollegeRepository
 from app.repositories.membership_repository import MembershipRepository
@@ -40,6 +48,15 @@ from app.tasks.knowledge_tasks import (
 )
 from app.services.knowledge_service import knowledge_service
 from app.services.analytics_service import analytics_service
+from app.services.embedding_service import embedding_service
+from app.services.rag_service import rag_service
+from app.services.unanswered_question_service import (
+    unanswered_question_key as _unanswered_question_key,
+)
+from app.services.faq_drafting_service import (
+    FaqDraftEmbeddingUnavailable,
+    faq_drafting_service,
+)
 from app.schemas.common import APIResponse
 from app.schemas.registration import (
     CollegeOnboardingProgressResponse,
@@ -70,6 +87,9 @@ from app.schemas.college_admin import (
     BulkKnowledgePublishRequest,
     KnowledgeProcessTriggerRequest,
     KnowledgeChunkTextUpdate,
+    UnansweredQuestionStatusRequest,
+    UnansweredQuestionAnswerRequest,
+    AutoFaqDraftRequest,
     ExtractedFactCreateRequest,
     ExtractedFactUpdateRequest,
     ExtractedFactResponse,
@@ -77,10 +97,81 @@ from app.schemas.college_admin import (
     CollegeSupportTicketResponse,
     CollegeSupportTicketResolution,
     CollegeFeedbackResponse,
+    CollegeFeedbackReviewRequest,
     CollegeNotificationItem,
 )
 
 router = APIRouter(prefix="/college-admin", tags=["College Administration Workspace"])
+logger = logging.getLogger(__name__)
+
+
+def _require_celery_workers() -> None:
+    if not settings.CELERY_WORKERS_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="This operation requires a deployed Celery worker; background processing is disabled.",
+        )
+
+
+async def _write_unanswered_history(
+    session: AsyncSession,
+    review: UnansweredQuestionReview,
+    actor_id: uuid.UUID,
+    action: str,
+    previous_status: Optional[str],
+    details: Optional[dict] = None,
+) -> None:
+    session.add(UnansweredQuestionReviewHistory(
+        college_id=review.college_id,
+        review_id=review.id,
+        changed_by_user_id=actor_id,
+        action=action,
+        previous_status=previous_status,
+        new_status=review.status,
+        details=details or {},
+    ))
+
+
+async def _sync_question_review_from_published_chunk(
+    session: AsyncSession, chunk: KnowledgeChunk, actor_id: uuid.UUID
+) -> None:
+    question_review_id = (chunk.chunk_metadata or {}).get("review_question_id")
+    if not question_review_id:
+        return
+    review = await session.scalar(select(UnansweredQuestionReview).where(
+        UnansweredQuestionReview.id == uuid.UUID(str(question_review_id)),
+        UnansweredQuestionReview.college_id == chunk.college_id,
+    ))
+    if not review or review.status == "RESOLVED":
+        return
+    previous = review.status
+    review.status = "RESOLVED"
+    review.reviewed_by_user_id = actor_id
+    review.answer_chunk_id = chunk.id
+    await _write_unanswered_history(session, review, actor_id, "ANSWER_PUBLISHED", previous, {"answer_chunk_id": str(chunk.id)})
+
+
+async def _sync_question_review_from_rejected_chunk(
+    session: AsyncSession, chunk: KnowledgeChunk, actor_id: uuid.UUID, notes: Optional[str] = None
+) -> None:
+    question_review_id = (chunk.chunk_metadata or {}).get("review_question_id")
+    if not question_review_id:
+        return
+    review = await session.scalar(select(UnansweredQuestionReview).where(
+        UnansweredQuestionReview.id == uuid.UUID(str(question_review_id)),
+        UnansweredQuestionReview.college_id == chunk.college_id,
+    ))
+    if not review or review.status != "ANSWER_PROPOSED":
+        return
+    previous = review.status
+    review.status = "IN_REVIEW"
+    review.answer_chunk_id = None
+    review.reviewed_by_user_id = actor_id
+    review.updated_at = datetime.now(timezone.utc)
+    await _write_unanswered_history(
+        session, review, actor_id, "ANSWER_REJECTED", previous,
+        {"answer_chunk_id": str(chunk.id), "comments": notes},
+    )
 
 
 # ==============================================================================
@@ -458,6 +549,12 @@ async def upload_profile_asset(
             detail="Uploaded file is empty (0 bytes).",
         )
 
+    if asset_type not in {"logo", "cover", "favicon", "approval_document"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported asset type.",
+        )
+
     # Size limits: 5MB for images, 10MB for approval documents
     is_doc = asset_type == "approval_document"
     max_bytes = 10 * 1024 * 1024 if is_doc else 5 * 1024 * 1024
@@ -501,14 +598,29 @@ async def upload_profile_asset(
             detail=f"Invalid file signature. File header does not match permitted formats ({allowed_desc}).",
         )
 
-    # Create storage directory for college assets
-    assets_dir = Path("storage/college-assets") / str(college.id)
-    assets_dir.mkdir(parents=True, exist_ok=True)
-
     asset_filename = f"{asset_type}_{uuid.uuid4().hex[:12]}.{ext}"
-    target_file = assets_dir / asset_filename
-    with open(target_file, "wb") as f:
-        f.write(file_bytes)
+    media_types = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "webp": "image/webp",
+        "gif": "image/gif",
+        "ico": "image/x-icon",
+        "svg": "image/svg+xml",
+        "pdf": "application/pdf",
+    }
+    try:
+        await document_storage_service.upload_profile_asset(
+            college_id=college.id,
+            filename=asset_filename,
+            file_bytes=file_bytes,
+            mime_type=media_types[ext],
+        )
+    except Exception as exc:
+        logger.exception("Failed to store profile asset for college %s", college.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Profile asset storage is unavailable.",
+        ) from exc
 
     # Construct accessible URL path
     asset_url = f"/api/v1/colleges/assets/{college.id}/{asset_filename}"
@@ -657,20 +769,29 @@ async def delete_website_source(
     summary="Trigger a new crawl job for a website source",
 )
 async def start_crawl_job(
-    background_tasks: BackgroundTasks,
     source_id: uuid.UUID = Query(description="Target website source ID"),
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Dispatches an asynchronous crawler execution job."""
+    _require_celery_workers()
     college = ctx.college
     repo = CollegeAdminRepository(ctx.session)
     source = await repo.get_website_source(college.id, source_id)
     if not source:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
 
-    job = await repo.create_crawl_job(college.id, source_id)
-    # Dispatch execution via Celery with local background fallback
-    mode = dispatch_crawl_job(job.id, college.id, source.id, background_tasks)
+    job = await repo.create_crawl_job(college.id, source_id, initiated_by_user_id=ctx.user.id)
+    # Dispatch only to the durable worker queue.
+    mode = dispatch_crawl_job(job.id, college.id, source.id, user_id=ctx.user.id)
+    if mode == "UNAVAILABLE":
+        job.status = "FAILED"
+        job.failure_reason = "The durable task queue is unavailable; crawling was not started."
+        job.finished_at = datetime.now(timezone.utc)
+        await ctx.session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Crawl job {job.id} was recorded as failed because no worker accepted it.",
+        )
 
     return APIResponse(
         success=True,
@@ -687,18 +808,27 @@ async def start_crawl_job(
 )
 async def trigger_source_crawl(
     source_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Convenience alias to dispatch crawl on a specific website source."""
+    _require_celery_workers()
     college = ctx.college
     repo = CollegeAdminRepository(ctx.session)
     source = await repo.get_website_source(college.id, source_id)
     if not source:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
 
-    job = await repo.create_crawl_job(college.id, source_id)
-    mode = dispatch_crawl_job(job.id, college.id, source.id, background_tasks)
+    job = await repo.create_crawl_job(college.id, source_id, initiated_by_user_id=ctx.user.id)
+    mode = dispatch_crawl_job(job.id, college.id, source.id, user_id=ctx.user.id)
+    if mode == "UNAVAILABLE":
+        job.status = "FAILED"
+        job.failure_reason = "The durable task queue is unavailable; crawling was not started."
+        job.finished_at = datetime.now(timezone.utc)
+        await ctx.session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Crawl job {job.id} was recorded as failed because no worker accepted it.",
+        )
 
     return APIResponse(
         success=True,
@@ -798,7 +928,7 @@ async def get_crawl_events(
     return APIResponse(
         success=True,
         message=f"Retrieved {len(events)} log events",
-        data=[CrawlEventResponse.model_validate(e, from_attributes=True) for e in events],
+        data=[CrawlEventResponse.model_validate(e) for e in events],
     )
 
 
@@ -865,13 +995,13 @@ async def list_documents(
     summary="Upload PDF binary document with magic byte verification & OCR queuing",
 )
 async def upload_pdf_document(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(description="PDF binary file"),
     category: str = Form("GENERAL"),
     description: Optional[str] = Form(None),
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
-    """Secure multipart file upload: validates magic bytes, stores in private storage, and queues Celery extraction."""
+    """Secure multipart upload that requires a durable worker for PDF processing."""
+    _require_celery_workers()
     college = ctx.college
     current_user = ctx.user
     file_bytes = await file.read()
@@ -908,8 +1038,13 @@ async def upload_pdf_document(
         )
 
     if not is_duplicate:
-        # Dispatch background processing task
-        mode = await dispatch_document_processing(doc.id, college.id, background_tasks)
+        # Dispatch only to the durable worker queue.
+        mode = await dispatch_document_processing(doc.id, college.id)
+        if mode == "UNAVAILABLE":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Document {doc.id} was stored, but processing could not be queued.",
+            )
         msg = f"Document '{doc.original_filename}' uploaded and queued for processing ({mode})."
     else:
         msg = f"Document '{doc.original_filename}' is an identical duplicate (matched cryptographic hash)."
@@ -1152,10 +1287,10 @@ async def get_document_download_url(
 )
 async def reprocess_document(
     document_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Retries text extraction and OCR pipeline on a document."""
+    _require_celery_workers()
     college = ctx.college
     repo = CollegeAdminRepository(ctx.session)
     doc = await repo.get_document(college.id, document_id)
@@ -1167,7 +1302,12 @@ async def reprocess_document(
     doc.updated_at = datetime.now(timezone.utc)
     await ctx.session.commit()
 
-    mode = await dispatch_document_processing(doc.id, college.id, background_tasks)
+    mode = await dispatch_document_processing(doc.id, college.id)
+    if mode == "UNAVAILABLE":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Document {doc.id} remains failed because processing could not be queued.",
+        )
 
     res_item = DocumentDetailResponse.model_validate(doc)
     try:
@@ -1179,6 +1319,116 @@ async def reprocess_document(
         success=True,
         message=f"Document '{doc.original_filename}' re-queued for processing ({mode}).",
         data=res_item,
+    )
+
+
+@router.post(
+    "/documents/{document_id}/approve",
+    response_model=APIResponse[DocumentDetailResponse],
+    summary="Approve document and publish all its extracted knowledge chunks",
+)
+async def approve_document(
+    document_id: uuid.UUID,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Marks document as COMPLETED and approves & publishes its extracted knowledge chunks."""
+    college = ctx.college
+    repo = CollegeAdminRepository(ctx.session)
+    doc = await repo.get_document(college.id, document_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    doc.processing_status = "COMPLETED"
+    doc.failure_reason = None
+    doc.updated_at = datetime.now(timezone.utc)
+
+    # Approve and publish all knowledge chunks associated with this document
+    chunks_stmt = select(KnowledgeChunk).where(
+        KnowledgeChunk.college_id == college.id,
+        KnowledgeChunk.source_id == document_id,
+    )
+    result = await ctx.session.execute(chunks_stmt)
+    chunks = result.scalars().all()
+    for chunk in chunks:
+        chunk.status = "PUBLISHED"
+        chunk.is_active = True
+        chunk.updated_at = datetime.now(timezone.utc)
+
+    # Also verify any facts extracted from this document
+    facts_stmt = select(ExtractedFact).where(
+        ExtractedFact.college_id == college.id,
+        ExtractedFact.source_id == document_id,
+    )
+    f_result = await ctx.session.execute(facts_stmt)
+    for fact in f_result.scalars().all():
+        fact.verification_status = "ADMIN_VERIFIED"
+        fact.updated_at = datetime.now(timezone.utc)
+
+    await ctx.session.commit()
+
+    res_item = DocumentDetailResponse.model_validate(doc)
+    try:
+        res_item.download_url = await document_storage_service.get_signed_url(college.id, doc.storage_path)
+    except Exception:
+        res_item.download_url = None
+
+    return APIResponse(
+        success=True,
+        message=f"Document '{doc.original_filename}' approved and {len(chunks)} knowledge chunks published.",
+        data=res_item,
+    )
+
+
+@router.post(
+    "/documents/bulk-approve",
+    response_model=APIResponse[Dict[str, int]],
+    summary="Bulk approve all pending documents and their knowledge chunks",
+)
+async def bulk_approve_documents(
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Marks all pending documents as COMPLETED and publishes their knowledge chunks."""
+    college = ctx.college
+    docs_stmt = select(Document).where(
+        Document.college_id == college.id,
+        Document.processing_status.in_(["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]),
+    )
+    result = await ctx.session.execute(docs_stmt)
+    docs = result.scalars().all()
+
+    doc_ids = [d.id for d in docs]
+    for d in docs:
+        d.processing_status = "COMPLETED"
+        d.failure_reason = None
+        d.updated_at = datetime.now(timezone.utc)
+
+    chunks_count = 0
+    if doc_ids:
+        chunks_stmt = select(KnowledgeChunk).where(
+            KnowledgeChunk.college_id == college.id,
+            KnowledgeChunk.source_id.in_(doc_ids),
+        )
+        c_result = await ctx.session.execute(chunks_stmt)
+        for chunk in c_result.scalars().all():
+            chunk.status = "PUBLISHED"
+            chunk.is_active = True
+            chunk.updated_at = datetime.now(timezone.utc)
+            chunks_count += 1
+
+        facts_stmt = select(ExtractedFact).where(
+            ExtractedFact.college_id == college.id,
+            ExtractedFact.source_id.in_(doc_ids),
+        )
+        f_result = await ctx.session.execute(facts_stmt)
+        for fact in f_result.scalars().all():
+            fact.verification_status = "ADMIN_VERIFIED"
+            fact.updated_at = datetime.now(timezone.utc)
+
+    await ctx.session.commit()
+    return APIResponse(
+        success=True,
+        message=f"Approved {len(docs)} documents and published {chunks_count} knowledge chunks.",
+        data={"approved_documents": len(docs), "published_chunks": chunks_count},
     )
 
 
@@ -1269,6 +1519,75 @@ async def list_knowledge_chunks(
 
 
 @router.get(
+    "/knowledge/auto-faq-candidates",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Find frequently asked questions with verified published answers",
+)
+async def list_auto_faq_candidates(
+    limit: int = Query(20, ge=1, le=100),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    candidates = await faq_drafting_service.list_candidates(
+        ctx.session, ctx.college.id, min_occurrences=3, limit=limit
+    )
+    return APIResponse(
+        success=True,
+        message=f"Retrieved {len(candidates)} verified FAQ draft candidates",
+        data=candidates,
+    )
+
+
+@router.post(
+    "/knowledge/auto-faq-drafts",
+    response_model=APIResponse[KnowledgeChunkResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Stage an inactive FAQ draft from repeated verified answers",
+)
+async def create_auto_faq_draft(
+    req: AutoFaqDraftRequest,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    candidate = next(
+        (
+            item
+            for item in await faq_drafting_service.list_candidates(
+                ctx.session, ctx.college.id, min_occurrences=3, limit=100
+            )
+            if item["question_key"] == req.question_key
+        ),
+        None,
+    )
+    if not candidate:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No current frequently asked verified answer is available for this college.",
+        )
+
+    try:
+        chunk = await faq_drafting_service.create_pending_draft(
+            ctx.session,
+            ctx.college.id,
+            candidate,
+        )
+    except FaqDraftEmbeddingUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    if not chunk:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A draft or prior FAQ already exists for this question.",
+        )
+    await ctx.session.commit()
+    return APIResponse(
+        success=True,
+        message="FAQ draft created as inactive pending review; it is not available to students.",
+        data=KnowledgeChunkResponse.model_validate(chunk),
+    )
+
+
+@router.get(
     "/reviews",
     response_model=APIResponse[List[KnowledgeChunkResponse]],
     summary="List knowledge chunks pending human review",
@@ -1330,6 +1649,9 @@ async def submit_review_decision(
     if not chunk:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge chunk not found.")
 
+    if normalized_decision == "REJECTED":
+        await _sync_question_review_from_rejected_chunk(ctx.session, chunk, current_user.id, req.comments)
+
     await ctx.session.commit()
     return APIResponse(
         success=True,
@@ -1363,11 +1685,35 @@ async def bulk_review_decisions(
         )
         if chunk:
             count += 1
+            if decision == "REJECTED":
+                await _sync_question_review_from_rejected_chunk(ctx.session, chunk, current_user.id, req.comments)
     await ctx.session.commit()
     return APIResponse(
         success=True,
         message=f"Successfully marked {count} chunks as {decision}",
         data={"processed_count": count},
+    )
+
+
+@router.post(
+    "/reviews/approve-all",
+    response_model=APIResponse[Dict[str, int]],
+    summary="Approve all pending knowledge chunks without publishing",
+)
+async def approve_all_pending_reviews(
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Approves every pending chunk for this college; publishing remains separate."""
+    repo = CollegeAdminRepository(ctx.session)
+    approved_count = await repo.approve_all_pending_knowledge_chunks(
+        college_id=ctx.college.id,
+        reviewer_id=ctx.user.id,
+    )
+    await ctx.session.commit()
+    return APIResponse(
+        success=True,
+        message=f"Approved {approved_count} pending knowledge chunks; none were published",
+        data={"approved_count": approved_count},
     )
 
 
@@ -1396,6 +1742,206 @@ async def update_knowledge_chunk(
     )
 
 
+@router.get("/unanswered-questions", response_model=APIResponse[List[Dict[str, Any]]])
+async def list_unanswered_question_reviews(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Return live knowledge gaps merged with durable, tenant-scoped review state."""
+    college = ctx.college
+    records = (await ctx.session.execute(
+        select(UnansweredQuestionReview)
+        .where(UnansweredQuestionReview.college_id == college.id)
+        .order_by(desc(UnansweredQuestionReview.updated_at))
+        .limit(500)
+    )).scalars().all()
+    by_key = {record.question_key: record for record in records}
+    occurrences = (await ctx.session.execute(
+        select(UnansweredQuestionOccurrence)
+        .where(UnansweredQuestionOccurrence.college_id == college.id)
+        .order_by(desc(UnansweredQuestionOccurrence.created_at))
+        .limit(2000)
+    )).scalars().all()
+    latest_occurrence_by_key = {}
+    for occurrence in occurrences:
+        latest_occurrence_by_key.setdefault(occurrence.question_key, occurrence)
+    live = await analytics_service.get_unanswered_questions(
+        college_id=college.id, limit=500, session=ctx.session
+    )
+    items: Dict[str, Dict[str, Any]] = {}
+    for question in live:
+        key = _unanswered_question_key(question.query)
+        record = by_key.get(key)
+        occurrence = latest_occurrence_by_key.get(key)
+        items[key] = {
+            "id": str(record.id) if record else None,
+            "question_key": key,
+            "question_text": question.query,
+            "occurrence_count": question.occurrence_count,
+            "last_occurred_at": question.last_occurred_at.isoformat(),
+            "sample_session_id": str(question.sample_session_id) if question.sample_session_id else None,
+            "sample_message_id": str(occurrence.message_id) if occurrence and occurrence.message_id else None,
+            "status": record.status if record else "OPEN",
+            "answer_chunk_id": str(record.answer_chunk_id) if record and record.answer_chunk_id else None,
+        }
+    for key, record in by_key.items():
+        occurrence = latest_occurrence_by_key.get(key)
+        items.setdefault(key, {
+            "id": str(record.id), "question_key": key, "question_text": record.question_text,
+            "occurrence_count": 0, "last_occurred_at": record.updated_at.isoformat(),
+            "sample_session_id": str(occurrence.session_id) if occurrence and occurrence.session_id else None,
+            "sample_message_id": str(occurrence.message_id) if occurrence and occurrence.message_id else None,
+            "status": record.status,
+            "answer_chunk_id": str(record.answer_chunk_id) if record.answer_chunk_id else None,
+        })
+    result = list(items.values())
+    if status_filter:
+        normalized = status_filter.upper()
+        if normalized not in {"OPEN", "IN_REVIEW", "ANSWER_PROPOSED", "RESOLVED", "DISMISSED"}:
+            raise HTTPException(status_code=400, detail="Invalid unanswered question status filter.")
+        result = [item for item in result if item["status"] == normalized]
+    return APIResponse(success=True, message=f"Retrieved {len(result)} unanswered question reviews", data=result[:limit])
+
+
+@router.post("/unanswered-questions/reviews", response_model=APIResponse[Dict[str, Any]], status_code=status.HTTP_201_CREATED)
+async def start_unanswered_question_review(
+    question_text: str = Form(..., min_length=3, max_length=2000),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Persist an admin review only for a currently observed unresolved question."""
+    normalized_text = " ".join(question_text.split())
+    live = await analytics_service.get_unanswered_questions(college_id=ctx.college.id, limit=500, session=ctx.session)
+    matching = next((item for item in live if _unanswered_question_key(item.query) == _unanswered_question_key(normalized_text)), None)
+    if not matching:
+        raise HTTPException(status_code=404, detail="Unanswered question not found in this college's review queue.")
+    key = _unanswered_question_key(matching.query)
+    record = await ctx.session.scalar(select(UnansweredQuestionReview).where(
+        UnansweredQuestionReview.college_id == ctx.college.id,
+        UnansweredQuestionReview.question_key == key,
+    ))
+    if record:
+        return APIResponse(success=True, message="Question review already exists", data={"id": str(record.id), "status": record.status})
+    record = UnansweredQuestionReview(
+        college_id=ctx.college.id, question_key=key, question_text=matching.query,
+        status="IN_REVIEW", reviewed_by_user_id=ctx.user.id,
+    )
+    ctx.session.add(record)
+    await ctx.session.flush()
+    await _write_unanswered_history(ctx.session, record, ctx.user.id, "REVIEW_STARTED", None)
+    await ctx.session.commit()
+    return APIResponse(success=True, message="Question review started", data={"id": str(record.id), "status": record.status})
+
+
+@router.patch("/unanswered-questions/reviews/{review_id}/status", response_model=APIResponse[Dict[str, Any]])
+async def update_unanswered_question_status(
+    review_id: uuid.UUID,
+    req: UnansweredQuestionStatusRequest,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    record = await ctx.session.scalar(select(UnansweredQuestionReview).where(
+        UnansweredQuestionReview.id == review_id,
+        UnansweredQuestionReview.college_id == ctx.college.id,
+    ))
+    if not record:
+        raise HTTPException(status_code=404, detail="Unanswered question review not found.")
+    if record.status == "RESOLVED":
+        raise HTTPException(status_code=409, detail="Published answers must be unpublished before reopening this question.")
+    if record.status == "ANSWER_PROPOSED" and req.status != "ANSWER_PROPOSED":
+        raise HTTPException(status_code=409, detail="Review or reject the staged answer in the knowledge review queue before changing this question's status.")
+    previous = record.status
+    record.status = req.status
+    record.reviewed_by_user_id = ctx.user.id
+    record.updated_at = datetime.now(timezone.utc)
+    await _write_unanswered_history(ctx.session, record, ctx.user.id, "STATUS_CHANGED", previous, {"notes": req.notes} if req.notes else {})
+    await ctx.session.commit()
+    return APIResponse(success=True, message="Question review status updated", data={"id": str(record.id), "status": record.status})
+
+
+@router.post("/unanswered-questions/reviews/{review_id}/answer", response_model=APIResponse[Dict[str, Any]], status_code=status.HTTP_201_CREATED)
+async def propose_unanswered_question_answer(
+    review_id: uuid.UUID,
+    req: UnansweredQuestionAnswerRequest,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Create an inactive pending FAQ knowledge chunk grounded in published same-college evidence."""
+    record = await ctx.session.scalar(select(UnansweredQuestionReview).where(
+        UnansweredQuestionReview.id == review_id,
+        UnansweredQuestionReview.college_id == ctx.college.id,
+    ))
+    if not record:
+        raise HTTPException(status_code=404, detail="Unanswered question review not found.")
+    if record.status != "IN_REVIEW":
+        raise HTTPException(status_code=409, detail="Start or reopen review before proposing an answer.")
+    sources = (await ctx.session.execute(select(KnowledgeChunk).where(
+        KnowledgeChunk.college_id == ctx.college.id,
+        KnowledgeChunk.id.in_(req.source_chunk_ids),
+        KnowledgeChunk.status == "PUBLISHED",
+        KnowledgeChunk.is_active.is_(True),
+        KnowledgeChunk.embedding.is_not(None),
+    ))).scalars().all()
+    if len(sources) != len(req.source_chunk_ids):
+        raise HTTPException(status_code=422, detail="Every evidence source must be active, published, embedded, and owned by this college.")
+    answer_text = req.answer_text.strip()
+    chunk_id = uuid.uuid4()
+    try:
+        vector = await embedding_service.get_embedding(f"{record.question_text}\n{answer_text}")
+    except Exception as exc:
+        logger.warning("FAQ answer proposal embedding unavailable for tenant-scoped review %s: %s", review_id, type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Answer proposal could not be indexed; retry when the embedding service is available.") from exc
+    source_citations = rag_service.build_citations([(source, 1.0) for source in sources], ctx.college)
+    chunk = KnowledgeChunk(
+        id=chunk_id, college_id=ctx.college.id, source_type="ADMIN_STRUCTURED", source_id=chunk_id,
+        category="FAQ", heading=record.question_text[:255],
+        content_hash=hashlib.sha256(answer_text.encode("utf-8")).hexdigest(),
+        chunk_text=answer_text, embedding=vector, status="PENDING_REVIEW", is_active=False,
+        chunk_metadata={
+            "source_title": "Administrator drafted answer pending human review",
+            "embedding_model": embedding_service.model_name,
+            "source_citations": source_citations,
+            "review_question_id": str(record.id),
+            "evidence_chunk_ids": [str(source.id) for source in sources],
+            "answer_authored_by": str(ctx.user.id),
+        },
+    )
+    ctx.session.add(chunk)
+    previous = record.status
+    record.answer_chunk_id = chunk.id
+    record.status = "ANSWER_PROPOSED"
+    record.reviewed_by_user_id = ctx.user.id
+    record.updated_at = datetime.now(timezone.utc)
+    await ctx.session.flush()
+    await _write_unanswered_history(
+        ctx.session, record, ctx.user.id, "ANSWER_PROPOSED", previous,
+        {"answer_chunk_id": str(chunk.id), "evidence_chunk_ids": [str(source.id) for source in sources], "notes": req.notes},
+    )
+    await ctx.session.commit()
+    return APIResponse(success=True, message="Answer proposal staged as pending review; it is not available to students until approved and published.", data={"review_id": str(record.id), "answer_chunk_id": str(chunk.id), "status": record.status, "knowledge_status": chunk.status})
+
+
+@router.get("/unanswered-questions/reviews/{review_id}/history", response_model=APIResponse[List[Dict[str, Any]]])
+async def get_unanswered_question_review_history(
+    review_id: uuid.UUID,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    record = await ctx.session.scalar(select(UnansweredQuestionReview.id).where(
+        UnansweredQuestionReview.id == review_id,
+        UnansweredQuestionReview.college_id == ctx.college.id,
+    ))
+    if not record:
+        raise HTTPException(status_code=404, detail="Unanswered question review not found.")
+    history = (await ctx.session.execute(select(UnansweredQuestionReviewHistory).where(
+        UnansweredQuestionReviewHistory.review_id == review_id,
+        UnansweredQuestionReviewHistory.college_id == ctx.college.id,
+    ).order_by(UnansweredQuestionReviewHistory.created_at))).scalars().all()
+    return APIResponse(success=True, message=f"Retrieved {len(history)} review events", data=[{
+        "id": str(item.id), "action": item.action, "previous_status": item.previous_status,
+        "new_status": item.new_status, "details": item.details,
+        "changed_by_user_id": str(item.changed_by_user_id) if item.changed_by_user_id else None,
+        "created_at": item.created_at.isoformat(),
+    } for item in history])
+
+
 @router.post(
     "/knowledge/{chunk_id}/publish",
     response_model=APIResponse[KnowledgeChunkResponse],
@@ -1413,6 +1959,7 @@ async def publish_knowledge_chunk(
     if not chunk:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge chunk not found.")
 
+    await _sync_question_review_from_published_chunk(ctx.session, chunk, current_user.id)
     await ctx.session.commit()
     return APIResponse(
         success=True,
@@ -1439,6 +1986,7 @@ async def bulk_publish_chunks(
         chunk = await repo.publish_knowledge_chunk(college.id, chunk_id, reviewer_id=current_user.id)
         if chunk:
             count += 1
+            await _sync_question_review_from_published_chunk(ctx.session, chunk, current_user.id)
     await ctx.session.commit()
     return APIResponse(
         success=True,
@@ -1464,6 +2012,17 @@ async def unpublish_knowledge_chunk(
     if not chunk:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge chunk not found.")
 
+    question_review_id = (chunk.chunk_metadata or {}).get("review_question_id")
+    if question_review_id:
+        review = await ctx.session.scalar(select(UnansweredQuestionReview).where(
+            UnansweredQuestionReview.id == uuid.UUID(str(question_review_id)),
+            UnansweredQuestionReview.college_id == college.id,
+        ))
+        if review:
+            previous = review.status
+            review.status = "ANSWER_PROPOSED"
+            review.updated_at = datetime.now(timezone.utc)
+            await _write_unanswered_history(ctx.session, review, current_user.id, "ANSWER_UNPUBLISHED", previous, {"answer_chunk_id": str(chunk.id)})
     await ctx.session.commit()
     return APIResponse(
         success=True,
@@ -1475,22 +2034,21 @@ async def unpublish_knowledge_chunk(
 @router.post(
     "/knowledge/publish-all",
     response_model=APIResponse[Dict[str, int]],
-    summary="Approve + publish ALL pending/approved knowledge chunks to live student search",
+    summary="Publish all already-approved knowledge chunks to live student search",
 )
 async def approve_and_publish_all_chunks(
     ctx: CollegeTenantContext = Depends(get_college_context),
     source_type: Optional[str] = Query(None, description="Filter by source type: DOCUMENT, WEBSITE, etc."),
 ):
-    """One-shot: bulk-approves every PENDING_REVIEW chunk then publishes all APPROVED chunks.
+    """Publishes already-approved chunks without bypassing human review.
 
-    Use this after uploading a document or crawling a site to make all extracted
-    knowledge immediately available in student RAG, bypassing the per-chunk review queue.
+    Pending and rejected chunks remain unavailable until reviewed individually.
     Optional `source_type` query param (e.g. DOCUMENT, WEBSITE) to filter by source.
     """
     college = ctx.college
     current_user = ctx.user
     repo = CollegeAdminRepository(ctx.session)
-    counts = await repo.approve_and_publish_all_pending(
+    counts = await repo.publish_approved_chunks(
         college_id=college.id,
         reviewer_id=current_user.id,
         source_type=source_type,
@@ -1498,10 +2056,7 @@ async def approve_and_publish_all_chunks(
     await ctx.session.commit()
     return APIResponse(
         success=True,
-        message=(
-            f"Bulk operation complete: approved {counts['approved_count']} chunks, "
-            f"published {counts['published_count']} chunks to live student search"
-        ),
+        message=f"Published {counts['published_count']} previously approved chunks to live student search",
         data=counts,
     )
 
@@ -1513,18 +2068,27 @@ async def approve_and_publish_all_chunks(
 )
 async def trigger_knowledge_processing(
     req: KnowledgeProcessTriggerRequest,
-    background_tasks: BackgroundTasks,
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Triggers chunking, 15-category classification, and embedding generation."""
     college = ctx.college
     source_type = req.source_type.upper().strip()
+    if source_type not in ("WEBSITE", "OFFICIAL_WEBSITE", "DOCUMENT", "PDF"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="source_type must be WEBSITE or DOCUMENT",
+        )
+    _require_celery_workers()
     if source_type in ("WEBSITE", "OFFICIAL_WEBSITE"):
         mode = dispatch_website_knowledge_processing(
             college_id=college.id,
             page_ids=[req.source_id] if req.source_id else None,
-            background_tasks=background_tasks,
         )
+        if mode == "UNAVAILABLE":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Website knowledge processing could not be queued.",
+            )
         return APIResponse(
             success=True,
             message="Website knowledge extraction dispatched",
@@ -1534,17 +2098,16 @@ async def trigger_knowledge_processing(
         mode = dispatch_document_knowledge_processing(
             college_id=college.id,
             document_id=req.source_id,
-            background_tasks=background_tasks,
         )
+        if mode == "UNAVAILABLE":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Document knowledge processing could not be queued.",
+            )
         return APIResponse(
             success=True,
             message="Document knowledge extraction dispatched",
             data={"mode": mode, "document_id": str(req.source_id)},
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="source_type must be WEBSITE or DOCUMENT",
         )
 
 
@@ -1644,6 +2207,39 @@ async def delete_structured_fact(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Structured fact not found.")
 
     return APIResponse(success=True, message="Structured fact removed", data={"id": str(fact_id)})
+
+
+@router.post(
+    "/structured-data/bulk-approve",
+    response_model=APIResponse[Dict[str, int]],
+    summary="Bulk approve structured college facts",
+)
+async def bulk_approve_structured_facts(
+    fact_ids: Optional[List[uuid.UUID]] = Body(None, embed=True),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Approves all or specified pending structured facts for this college."""
+    college = ctx.college
+    stmt = select(ExtractedFact).where(
+        ExtractedFact.college_id == college.id,
+    )
+    if fact_ids:
+        stmt = stmt.where(ExtractedFact.id.in_(fact_ids))
+    else:
+        stmt = stmt.where(ExtractedFact.verification_status != "ADMIN_VERIFIED")
+
+    result = await ctx.session.execute(stmt)
+    facts = result.scalars().all()
+    for fact in facts:
+        fact.verification_status = "ADMIN_VERIFIED"
+        fact.updated_at = datetime.now(timezone.utc)
+
+    await ctx.session.commit()
+    return APIResponse(
+        success=True,
+        message=f"Successfully approved {len(facts)} structured facts.",
+        data={"approved_count": len(facts)},
+    )
 
 
 # ==============================================================================
@@ -1759,6 +2355,89 @@ async def list_feedback(
             )
             for f in feedbacks
         ],
+    )
+
+
+@router.get(
+    "/feedback/review-queue",
+    response_model=APIResponse[List[CollegeFeedbackResponse]],
+    summary="List tenant-scoped negative feedback for review",
+)
+async def list_feedback_review_queue(
+    review_status: Optional[str] = Query(
+        None,
+        pattern="^(OPEN|IN_PROGRESS|RESOLVED|DISMISSED)$",
+    ),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Returns negative ratings and their source conversation for the current college."""
+    college = ctx.college
+    repo = CollegeAdminRepository(ctx.session)
+    feedback_items = await repo.list_negative_feedback(
+        college.id,
+        review_status=review_status,
+        limit=limit,
+        offset=offset,
+    )
+    return APIResponse(
+        success=True,
+        message=f"Retrieved {len(feedback_items)} negative feedback records",
+        data=[
+            CollegeFeedbackResponse(
+                id=feedback.id,
+                message_id=feedback.message_id,
+                session_id=feedback.session_id,
+                user_email=feedback.user.email if feedback.user else "Anonymous Student",
+                rating=feedback.rating,
+                category=feedback.category,
+                comments=feedback.comments,
+                question=question,
+                answer=feedback.message.message_text,
+                review_status=feedback.review_status,
+                reviewed_at=feedback.reviewed_at,
+                review_notes=feedback.review_notes,
+                created_at=feedback.created_at,
+            )
+            for feedback, question in feedback_items
+        ],
+    )
+
+
+@router.patch(
+    "/feedback/{feedback_id}/review",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Update a negative-feedback review",
+)
+async def update_feedback_review(
+    feedback_id: uuid.UUID,
+    req: CollegeFeedbackReviewRequest,
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Updates review state and writes an audit entry for the current college."""
+    repo = CollegeAdminRepository(ctx.session)
+    feedback = await repo.update_negative_feedback_review(
+        ctx.college.id,
+        feedback_id,
+        ctx.user.id,
+        req.status,
+        req.review_notes,
+    )
+    if feedback is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Negative feedback not found.",
+        )
+    return APIResponse(
+        success=True,
+        message=f"Feedback review updated to {feedback.review_status}",
+        data={
+            "id": str(feedback.id),
+            "review_status": feedback.review_status,
+            "reviewed_at": feedback.reviewed_at,
+            "review_notes": feedback.review_notes,
+        },
     )
 
 

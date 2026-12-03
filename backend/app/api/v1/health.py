@@ -4,6 +4,7 @@ Provides real-time liveness and readiness telemetry for Kubernetes, Docker, and 
 Safe for public monitoring probes: Never exposes internal hostnames, passwords, or stack traces.
 """
 
+import asyncio
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,7 @@ from app.schemas.common import HealthResponse, ReadinessResponse
 from app.core.config import settings
 from app.core.logging import logger
 from app.tasks.worker_health import HEARTBEAT_PREFIX, WORKER_SET_KEY
+from app.services.storage_service import document_storage_service
 
 router = APIRouter(prefix="/health", tags=["System Health"])
 
@@ -50,12 +52,13 @@ async def check_readiness(
     response: Response,
     session: AsyncSession = Depends(get_db),
 ):
-    """Readiness probe: confirms database, cache, and worker connections before accepting user traffic."""
+    """Readiness probe for core dependencies and any explicitly enabled workers."""
     checks = {
         "database": False,
         "redis": False,
         "worker": False,
-        "storage": True,  # Supabase Storage bucket configured
+        "storage": False,
+        "background_workers_enabled": settings.CELERY_WORKERS_ENABLED,
     }
 
     # 1. Probe PostgreSQL Database
@@ -66,6 +69,16 @@ async def check_readiness(
     except Exception as err:
         logger.error("Readiness check: PostgreSQL database unreachable: %s", str(err))
         checks["database"] = False
+
+    # Verify local storage access or read-only access to the configured private
+    # bucket, with a bounded duration so a storage outage cannot hang readiness.
+    try:
+        checks["storage"] = await asyncio.wait_for(
+            asyncio.to_thread(document_storage_service.check_health), timeout=3.0
+        )
+    except Exception:
+        logger.warning("Readiness check: document storage unavailable")
+        checks["storage"] = False
 
     # 2. Probe Redis In-Memory Cache & Broker
     try:
@@ -78,11 +91,9 @@ async def check_readiness(
         logger.warning("Readiness check: Redis broker unreachable (%s)", str(err))
         checks["redis"] = False
 
-    # 3. Probe for a worker's short-lived Redis heartbeat. Celery's Redis pidbox
-    #    control queue relies on a Lua script unsupported by some legacy brokers.
-    if not checks["redis"]:
-        checks["worker"] = False
-    else:
+    # Celery remains available for full deployments; a workerless deployment
+    # must report that state without preventing the API from serving core routes.
+    if settings.CELERY_WORKERS_ENABLED and checks["redis"]:
         worker_redis = None
         try:
             worker_redis = aioredis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2.0)
@@ -100,9 +111,12 @@ async def check_readiness(
             if worker_redis:
                 await worker_redis.aclose()
 
-    # A live worker is required to process queued document and crawler jobs.
-    # Do not report readiness while those background queues have no consumer.
-    is_all_ready = checks["database"] and checks["redis"] and checks["worker"] and checks["storage"]
+    is_all_ready = (
+        checks["database"]
+        and checks["redis"]
+        and checks["storage"]
+        and (not settings.CELERY_WORKERS_ENABLED or checks["worker"])
+    )
     if not is_all_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 

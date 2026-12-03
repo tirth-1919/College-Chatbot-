@@ -4,8 +4,8 @@ Endpoints for user registration, login, logout, token refresh, password reset,
 profile inspection, and email verification with brute-force rate limiting.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from datetime import timedelta
+import secrets
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db
 from app.models.user import User
@@ -24,12 +24,33 @@ from app.schemas.common import APIResponse
 from app.services.auth_service import AuthService
 from app.repositories.registration_repository import RegistrationRepository
 from app.repositories.college_repository import CollegeRepository
+from app.repositories.membership_repository import MembershipRepository
 from app.dependencies.auth import get_current_user, get_optional_current_user
 from app.middleware.rate_limit import rate_limit
 from app.core.config import settings
-from app.security.jwt import create_access_token
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+ACCESS_COOKIE = "access_token"
+REFRESH_COOKIE = "refresh_token"
+CSRF_COOKIE = "csrf_token"
+
+
+def _set_session_cookies(response: Response, tokens: TokenResponse) -> None:
+    secure = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
+    same_site = "none" if secure else "lax"
+    response.set_cookie(ACCESS_COOKIE, tokens.access_token, httponly=True, secure=secure, samesite=same_site,
+                        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
+    if tokens.refresh_token:
+        response.set_cookie(REFRESH_COOKIE, tokens.refresh_token, httponly=True, secure=secure, samesite=same_site,
+                            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path=f"{settings.API_V1_PREFIX}/auth")
+    csrf = secrets.token_urlsafe(32)
+    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, secure=secure, samesite=same_site,
+                        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400, path="/")
+    response.headers["X-CSRF-Token"] = csrf
+    # Never return bearer credentials in JSON. The remaining identity fields are
+    # used by the clients to render the signed-in account state.
+    tokens.access_token = None
+    tokens.refresh_token = None
 
 
 @router.post(
@@ -68,11 +89,14 @@ async def register_user(
 )
 async def login_user(
     req: LoginRequest,
+    response: Response = None,
     session: AsyncSession = Depends(get_db),
 ):
     """Validates user credentials and issues a signed JWT access token and refresh token."""
     auth_service = AuthService(session)
     token_response = await auth_service.authenticate(req)
+    response = response or Response()
+    _set_session_cookies(response, token_response)
 
     return APIResponse(
         success=True,
@@ -87,12 +111,18 @@ async def login_user(
     summary="Exchange refresh token for a new access token",
 )
 async def refresh_access_token(
-    req: RefreshTokenRequest,
+    request: Request,
+    response: Response,
+    req: RefreshTokenRequest | None = None,
     session: AsyncSession = Depends(get_db),
 ):
     """Validates an unexpired refresh token and returns a freshly signed access token."""
     auth_service = AuthService(session)
-    token_response = await auth_service.refresh_access_token(req.refresh_token)
+    refresh_token = (req.refresh_token if req else None) or request.cookies.get(REFRESH_COOKIE)
+    if not refresh_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session is missing.")
+    token_response = await auth_service.refresh_access_token(refresh_token)
+    _set_session_cookies(response, token_response)
 
     return APIResponse(
         success=True,
@@ -106,11 +136,16 @@ async def refresh_access_token(
     response_model=APIResponse[bool],
     summary="Terminate session and discard client credentials",
 )
-async def logout_user():
-    """Client-side session termination instruction."""
+async def logout_user(response: Response):
+    """Clears the browser's server-issued session cookies."""
+    secure = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
+    same_site = "none" if secure else "lax"
+    response.delete_cookie(ACCESS_COOKIE, path="/", secure=secure, httponly=True, samesite=same_site)
+    response.delete_cookie(REFRESH_COOKIE, path=f"{settings.API_V1_PREFIX}/auth", secure=secure, httponly=True, samesite=same_site)
+    response.delete_cookie(CSRF_COOKIE, path="/", secure=secure, httponly=False, samesite=same_site)
     return APIResponse(
         success=True,
-        message="Session terminated successfully. Please clear client-stored tokens.",
+        message="Session terminated successfully.",
         data=True,
     )
 
@@ -228,6 +263,7 @@ async def get_invitation_info(
 )
 async def accept_administrator_invitation(
     req: AcceptInvitationRequest,
+    response: Response = None,
     current_user: User | None = Depends(get_optional_current_user),
     session: AsyncSession = Depends(get_db),
 ):
@@ -243,6 +279,24 @@ async def accept_administrator_invitation(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="A password is required to create a new administrator account.",
         )
+    if current_user is not None:
+        invite = await reg_repo.get_invitation_by_token(req.invitation_token)
+        if not invite:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invitation is invalid, expired, or already used",
+            )
+        if invite.email.lower() != current_user.email.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sign in to the invited account before accepting this invitation.",
+            )
+        memberships = await MembershipRepository(session).list_by_user_id(current_user.id)
+        if any(m.college_id != invite.college_id for m in memberships):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Existing college members cannot accept an invitation for another college.",
+            )
 
     success, msg, user, college_id, is_existing_user = await reg_repo.accept_invitation(
         token=req.invitation_token,
@@ -254,46 +308,19 @@ async def accept_administrator_invitation(
     if not success or not user:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
-    if is_existing_user:
-        if not current_user or current_user.id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Sign in to the invited account before accepting this invitation.",
-            )
-        access_token = create_access_token(
-            subject=str(user.id),
-            role=user.role,
-            college_id=str(college_id),
-            additional_claims={"email": user.email, "full_name": user.full_name},
+    if is_existing_user and (not current_user or current_user.id != user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in to the invited account before accepting this invitation.",
         )
-        refresh_token = create_access_token(
-            subject=str(user.id),
-            role=user.role,
-            college_id=str(college_id),
-            expires_delta=timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-            additional_claims={"token_type": "refresh"},
-        )
-        token_response = TokenResponse(
-            access_token=access_token,
-            token_type="bearer",
-            expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
-            user_id=user.id,
-            email=user.email,
-            full_name=user.full_name,
-            role=user.role,
-            college_id=college_id,
-            is_verified=user.is_verified,
-            refresh_token=refresh_token,
-        )
-    else:
-        if not req.password:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="A password is required to create a new administrator account.",
-            )
-        token_response = await AuthService(session).authenticate(
-            LoginRequest(email=user.email, password=req.password)
-        )
+
+    token_response = await AuthService(session).issue_tokens_for_user(
+        user,
+        college_id=college_id,
+    )
+
+    response = response or Response()
+    _set_session_cookies(response, token_response)
 
     return APIResponse(
         success=True,

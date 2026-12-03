@@ -12,7 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.registration import NotificationLog
 from app.core.logging import logger
 from app.core.config import settings
-from app.services.email_transport import EmailDeliveryError, EmailTransport, SMTPEmailTransport
+from app.services.email_transport import (
+    EmailAttachment,
+    EmailDeliveryError,
+    EmailTransport,
+    SMTPEmailTransport,
+)
 from urllib.parse import urlencode
 
 
@@ -65,6 +70,7 @@ class NotificationService:
         college_id: Optional[uuid.UUID] = None,
         metadata: Optional[Dict[str, Any]] = None,
         audit_content: Optional[str] = None,
+        attachments: Optional[list[EmailAttachment]] = None,
     ) -> NotificationLog:
         """Dispatches an institutional notification and logs compliance audit.
 
@@ -80,9 +86,16 @@ class NotificationService:
             logger.warning("[NOTIFICATION] Delivery unavailable for event %s", event_type)
         else:
             try:
+                if attachments:
+                    delivery = self.email_transport.send_email(
+                        recipient_email, subject, content, attachments=attachments
+                    )
+                else:
+                    delivery = self.email_transport.send_email(
+                        recipient_email, subject, content
+                    )
                 await asyncio.wait_for(
-                    self.email_transport.send_email(recipient_email, subject, content),
-                    timeout=settings.EMAIL_DELIVERY_TIMEOUT_SECONDS,
+                    delivery, timeout=settings.EMAIL_DELIVERY_TIMEOUT_SECONDS
                 )
                 delivery_status = "SENT"
                 logger.info("[NOTIFICATION] Transport accepted email for event %s", event_type)
@@ -126,13 +139,17 @@ class NotificationService:
     ) -> NotificationLog:
         """Notifies college representative that their registration has been received."""
         subject = f"CampusAI Application Received: {college_name}"
+        status_url = (
+            f"{settings.USER_FRONTEND_URL}/registration-status/"
+            f"?{urlencode({'code': tracking_code})}"
+        )
         content = (
             f"Dear Representative of {college_name},\n\n"
             f"Thank you for applying to onboard {college_name} onto CampusAI.\n"
             f"Your application tracking code is: {tracking_code}\n\n"
             f"Current Status: PENDING SUPER ADMIN VERIFICATION\n"
             f"Our compliance team will review your institutional credentials and official domain.\n\n"
-            f"You can track your application status anytime at: http://localhost:3000/registration-status?code={tracking_code}\n\n"
+            f"You can track your application status anytime at: {status_url}\n\n"
             f"Best regards,\nCampusAI Platform Governance Team"
         )
         return await self.send_notification(
@@ -158,11 +175,15 @@ class NotificationService:
     ) -> NotificationLog:
         """Notifies applicant that Super Admin requested additional compliance details."""
         subject = f"Action Required: Additional Information Requested for {college_name}"
+        status_url = (
+            f"{settings.USER_FRONTEND_URL}/registration-status/"
+            f"?{urlencode({'code': tracking_code})}"
+        )
         content = (
             f"Dear Representative of {college_name},\n\n"
             f"The Super Administrator has reviewed your onboarding application ({tracking_code}) and requires additional clarification:\n\n"
             f"Requested Information:\n\"{prompt}\"\n\n"
-            f"Please update your submission at: http://localhost:3000/registration-status?code={tracking_code}\n\n"
+            f"Please update your submission at: {status_url}\n\n"
             f"Best regards,\nCampusAI Platform Governance Team"
         )
         return await self.send_notification(
@@ -183,16 +204,17 @@ class NotificationService:
         recipient_email: str,
         college_name: str,
         college_id: uuid.UUID,
-        admin_login_url: str = "http://localhost:3001/login",
+        admin_login_url: Optional[str] = None,
     ) -> NotificationLog:
         """Notifies applicant that their college has been officially approved."""
         subject = f"Congratulations! {college_name} has been Approved on CampusAI"
+        resolved_admin_login_url = admin_login_url or f"{settings.ADMIN_FRONTEND_URL}/login/"
         content = (
             f"Dear Administrator,\n\n"
             f"We are pleased to inform you that {college_name} has been approved by the Global Super Administrator.\n"
             f"Your institutional tenant space is now active.\n\n"
             f"Next Steps: Begin Onboarding Wizard\n"
-            f"Access your College Administrator Workspace at: {admin_login_url}\n\n"
+            f"Access your College Administrator Workspace at: {resolved_admin_login_url}\n\n"
             f"Best regards,\nCampusAI Institutional Team"
         )
         return await self.send_notification(
@@ -245,7 +267,7 @@ class NotificationService:
     ) -> NotificationLog:
         """Sends an administrator invitation link."""
         invite_url = (
-            f"{settings.ADMIN_FRONTEND_URL}/accept-invitation?"
+            f"{settings.ADMIN_FRONTEND_URL}/accept-invitation/?"
             f"{urlencode({'token': invitation_token})}"
         )
         subject = f"Invitation to administer {college_name} on CampusAI"
@@ -283,7 +305,7 @@ class NotificationService:
             f"Congratulations! You have completed all initial onboarding milestones for {college_name}.\n"
             f"Your verified institutional knowledge base and web sources are ready.\n\n"
             f"You can now manage website crawling, document review, and monitor student FAQs at:\n"
-            f"http://localhost:3001/college-admin/dashboard\n\n"
+            f"{settings.ADMIN_FRONTEND_URL}/college-admin/dashboard/\n\n"
             f"Best regards,\nCampusAI Platform Governance Team"
         )
         return await self.send_notification(

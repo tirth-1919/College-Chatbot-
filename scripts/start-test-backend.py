@@ -1,6 +1,6 @@
 """Start FastAPI against the isolated test database only.
 
-Usage: python scripts/start-test-backend.py [--port 8010]
+Usage: python scripts/start-test-backend.py [--port 8010] [--no-ai]
 """
 
 import argparse
@@ -23,6 +23,11 @@ if not TEST_ENV_FILE.is_file():
 
 parser = argparse.ArgumentParser(description="Start the isolated Phase 4.8 test backend.")
 parser.add_argument("--port", type=int, default=8010)
+parser.add_argument(
+    "--no-ai",
+    action="store_true",
+    help="Disable all external AI-provider calls for local admin-data inspection.",
+)
 args = parser.parse_args()
 if not 1 <= args.port <= 65535 or args.port in {8000, 8001, 54322}:
     raise SystemExit("FATAL: use an available application port other than 8000, 8001, or 54322.")
@@ -34,6 +39,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 _APPLICATION_ENVIRONMENT_KEYS = (
     "ENVIRONMENT",
+    "AI_PROVIDER_CALLS_ENABLED",
     "DATABASE_URL",
     "DATABASE_APP_ROLE_URL",
     "DATABASE_URL_SYNC",
@@ -64,6 +70,20 @@ load_dotenv(TEST_ENV_FILE, override=True)
 if os.environ.get("ENVIRONMENT", "").strip().lower() != "test":
     raise SystemExit("FATAL: .env.test.local must set ENVIRONMENT=test.")
 
+if args.no_ai:
+    os.environ["AI_PROVIDER_CALLS_ENABLED"] = "false"
+    os.environ["GEMINI_API_KEY"] = "placeholder-gemini-key"
+    os.environ["OPENAI_API_KEY"] = "placeholder-openai-key"
+    os.environ["SECONDARY_AI_API_KEY"] = "placeholder-secondary-ai-key"
+    os.environ["SECONDARY_AI_ENABLED"] = "false"
+    os.environ["XKIRO_API_KEY"] = "placeholder-xkiro-key"
+    os.environ["BACKEND_CORS_ORIGINS"] = (
+        '["http://localhost:3001","http://127.0.0.1:3001",'
+        '"http://localhost:3002","http://127.0.0.1:3002"]'
+    )
+else:
+    os.environ["AI_PROVIDER_CALLS_ENABLED"] = "true"
+
 from tests.config import DATABASE_APP_ROLE_URL, verify_safety_guard
 
 if verify_safety_guard().get("status") != "SAFE":
@@ -87,7 +107,7 @@ if not os.environ.get("JWT_SECRET_KEY"):
 
 gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
 gemini_configured = bool(gemini_key and gemini_key != "placeholder-gemini-key")
-if not gemini_configured:
+if not args.no_ai and not gemini_configured:
     raise SystemExit("FATAL: GEMINI_API_KEY is not configured in .env.test.local.")
 
 rls_secret = os.environ.get("RLS_CONTEXT_SECRET", "").strip()
@@ -203,6 +223,7 @@ print(
     "endpoint=127.0.0.1:54322"
 )
 print(f"RLS_ENABLED_TABLES={','.join(sorted(database_tables))}")
+print(f"AI_PROVIDER_CALLS_ENABLED={str(not args.no_ai).lower()}")
 print(f"GEMINI_API_KEY_CONFIGURED={str(gemini_configured).lower()}")
 print(f"TEST_BACKEND_URL=http://127.0.0.1:{args.port}")
 

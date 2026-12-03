@@ -6,18 +6,27 @@ support tickets, and system configuration.
 """
 
 import uuid
+import asyncio
+import logging
+import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import text, select, desc
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, text, select, desc, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db
 from app.models.user import User
 from app.models.ai import AIProviderConfig, AIProviderEvent
+from app.models.prompt_injection_pattern import PromptInjectionPatternVersion
 from app.models.audit import AuditLog
+from app.models.system_setting import SystemSetting
 from app.models.college import College
 from app.models.website import CrawlJob, WebsiteSource
 from app.models.document import Document
+from app.models.chat import ChatMessage, ChatSession
 from app.repositories.super_admin_repository import SuperAdminRepository
 from app.repositories.college_repository import CollegeRepository
 from app.repositories.registration_repository import RegistrationRepository
@@ -55,18 +64,300 @@ from app.schemas.super_admin import (
 from app.schemas.common import APIResponse
 from app.dependencies.auth import require_super_admin
 from app.core.config import settings
+from app.services.ai_provider_service import ai_provider_service, _PermanentFailure
+from app.services.provider_health import get_persisted_gemini_health
+from app.services.prompt_injection_patterns import normalize_pattern_text
+from app.services.storage_service import document_storage_service
+from app.services.ocr_service import ocr_engine
+from app.tasks.worker_health import get_celery_health
 
 router = APIRouter(prefix="/super-admin", tags=["Global Super Administration"])
+logger = logging.getLogger("college_chatbot.super_admin")
 
-# Global in-memory settings state (can be persisted to PostgreSQL in production)
-SYSTEM_SETTINGS: Dict[str, Any] = {
-    "allow_college_registration": True,
-    "default_language": "en",
-    "max_pdf_upload_mb": 50,
-    "rate_limit_per_minute": 60,
-    "maintenance_mode": False,
-    "rag_similarity_threshold": 0.72,
-}
+
+class GeminiModelHealthItem(BaseModel):
+    provider: str
+    model: str
+    status: str
+    success_count_24h: int
+    failure_count_24h: int
+    average_latency_ms: Optional[float] = None
+    last_checked_at: Optional[datetime] = None
+
+
+class GeminiModelHealthResponse(BaseModel):
+    models: List[GeminiModelHealthItem]
+    observation_window_hours: int = 24
+    health_source: str = "Observed generation requests; no active probe is sent."
+
+
+class PromptInjectionPatternCreate(BaseModel):
+    pattern_text: str = Field(min_length=3, max_length=200)
+    is_active: bool = False
+
+
+class PromptInjectionPatternUpdate(BaseModel):
+    pattern_text: Optional[str] = Field(default=None, min_length=3, max_length=200)
+    is_active: Optional[bool] = None
+
+
+class PromptInjectionPatternVersionResponse(BaseModel):
+    id: uuid.UUID
+    pattern_key: uuid.UUID
+    version: int
+    pattern_text: str
+    is_active: bool
+    created_by: Optional[uuid.UUID]
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class PromptInjectionPatternListResponse(BaseModel):
+    patterns: List[PromptInjectionPatternVersionResponse]
+
+
+def _default_system_settings() -> dict[str, Any]:
+    return {
+        "allow_college_registration": True,
+        "default_language": "en",
+        "max_pdf_upload_mb": 50,
+        "rate_limit_per_minute": 60,
+        "maintenance_mode": False,
+        "rag_similarity_threshold": settings.RAG_SIMILARITY_THRESHOLD,
+    }
+
+
+@router.get(
+    "/ai-model-health",
+    response_model=APIResponse[GeminiModelHealthResponse],
+    summary="Get persisted health telemetry for configured Gemini models",
+)
+async def get_ai_model_health(
+    current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    """Expose Gemini health derived from recent answer traffic without paid probes."""
+    models = await get_persisted_gemini_health(
+        session, settings.gemini_model_list
+    )
+    return APIResponse(
+        success=True,
+        message="Gemini model health retrieved",
+        data=GeminiModelHealthResponse(
+            models=[GeminiModelHealthItem.model_validate(model) for model in models]
+        ),
+    )
+
+
+def _latest_pattern_versions_statement():
+    latest = (
+        select(
+            PromptInjectionPatternVersion.pattern_key.label("pattern_key"),
+            func.max(PromptInjectionPatternVersion.version).label("version"),
+        )
+        .group_by(PromptInjectionPatternVersion.pattern_key)
+        .subquery()
+    )
+    return (
+        select(PromptInjectionPatternVersion)
+        .join(
+            latest,
+            and_(
+                PromptInjectionPatternVersion.pattern_key == latest.c.pattern_key,
+                PromptInjectionPatternVersion.version == latest.c.version,
+            ),
+        )
+        .order_by(PromptInjectionPatternVersion.created_at.desc())
+    )
+
+
+def _normalize_pattern_or_422(pattern_text: str) -> str:
+    try:
+        return normalize_pattern_text(pattern_text)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get(
+    "/prompt-injection-patterns",
+    response_model=APIResponse[PromptInjectionPatternListResponse],
+    summary="List current managed prompt-injection patterns",
+)
+async def list_prompt_injection_patterns(
+    current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await session.execute(_latest_pattern_versions_statement())
+    return APIResponse(
+        success=True,
+        message="Current prompt-injection patterns retrieved",
+        data=PromptInjectionPatternListResponse(
+            patterns=[
+                PromptInjectionPatternVersionResponse.model_validate(row)
+                for row in result.scalars().all()
+            ]
+        ),
+    )
+
+
+@router.get(
+    "/prompt-injection-patterns/{pattern_key}/versions",
+    response_model=APIResponse[PromptInjectionPatternListResponse],
+    summary="List immutable revisions of a managed detection phrase",
+)
+async def list_prompt_injection_pattern_versions(
+    pattern_key: uuid.UUID,
+    current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await session.execute(
+        select(PromptInjectionPatternVersion)
+        .where(PromptInjectionPatternVersion.pattern_key == pattern_key)
+        .order_by(PromptInjectionPatternVersion.version.desc())
+    )
+    rows = result.scalars().all()
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Prompt-injection pattern not found.",
+        )
+    return APIResponse(
+        success=True,
+        message="Prompt-injection pattern revisions retrieved",
+        data=PromptInjectionPatternListResponse(
+            patterns=[
+                PromptInjectionPatternVersionResponse.model_validate(row)
+                for row in rows
+            ]
+        ),
+    )
+
+
+@router.post(
+    "/prompt-injection-patterns",
+    response_model=APIResponse[PromptInjectionPatternVersionResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Propose an additive literal prompt-injection detection phrase",
+)
+async def create_prompt_injection_pattern(
+    request: PromptInjectionPatternCreate,
+    current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    pattern_key = uuid.uuid4()
+    version = PromptInjectionPatternVersion(
+        id=uuid.uuid4(),
+        pattern_key=pattern_key,
+        version=1,
+        pattern_text=_normalize_pattern_or_422(request.pattern_text),
+        is_active=request.is_active,
+        created_by=current_admin.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(version)
+    await session.flush()
+    await SuperAdminRepository(session).create_audit_log(
+        AuditLog(
+            id=uuid.uuid4(),
+            actor_user_id=current_admin.id,
+            action_type="PROMPT_INJECTION_PATTERN_CREATED",
+            target_entity="prompt_injection_pattern_versions",
+            target_id=pattern_key,
+            payload_diff={
+                "version": version.version,
+                "pattern_text": version.pattern_text,
+                "is_active": version.is_active,
+            },
+        )
+    )
+    return APIResponse(
+        success=True,
+        message="Prompt-injection pattern created",
+        data=PromptInjectionPatternVersionResponse.model_validate(version),
+    )
+
+
+@router.patch(
+    "/prompt-injection-patterns/{pattern_key}",
+    response_model=APIResponse[PromptInjectionPatternVersionResponse],
+    summary="Create a new managed pattern revision or change its active state",
+)
+async def update_prompt_injection_pattern(
+    pattern_key: uuid.UUID,
+    request: PromptInjectionPatternUpdate,
+    current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    if request.pattern_text is None and request.is_active is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Provide pattern_text and/or is_active.",
+        )
+
+    result = await session.execute(
+        select(PromptInjectionPatternVersion)
+        .where(PromptInjectionPatternVersion.pattern_key == pattern_key)
+        .order_by(PromptInjectionPatternVersion.version.desc())
+        .limit(1)
+    )
+    previous = result.scalar_one_or_none()
+    if previous is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Prompt-injection pattern not found.",
+        )
+
+    pattern_text = (
+        _normalize_pattern_or_422(request.pattern_text)
+        if request.pattern_text is not None
+        else previous.pattern_text
+    )
+    is_active = (
+        request.is_active if request.is_active is not None else previous.is_active
+    )
+    if pattern_text == previous.pattern_text and is_active == previous.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The requested pattern revision contains no changes.",
+        )
+
+    revision = PromptInjectionPatternVersion(
+        id=uuid.uuid4(),
+        pattern_key=pattern_key,
+        version=previous.version + 1,
+        pattern_text=pattern_text,
+        is_active=is_active,
+        created_by=current_admin.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(revision)
+    await session.flush()
+    await SuperAdminRepository(session).create_audit_log(
+        AuditLog(
+            id=uuid.uuid4(),
+            actor_user_id=current_admin.id,
+            action_type="PROMPT_INJECTION_PATTERN_VERSIONED",
+            target_entity="prompt_injection_pattern_versions",
+            target_id=pattern_key,
+            payload_diff={
+                "previous_version": previous.version,
+                "version": revision.version,
+                "previous_pattern_text": previous.pattern_text,
+                "pattern_text": revision.pattern_text,
+                "previous_is_active": previous.is_active,
+                "is_active": revision.is_active,
+            },
+        )
+    )
+    return APIResponse(
+        success=True,
+        message="Prompt-injection pattern revision created",
+        data=PromptInjectionPatternVersionResponse.model_validate(revision),
+    )
 
 
 # ==============================================================================
@@ -85,6 +376,25 @@ async def get_dashboard_overview(
     """Retrieves all 10 platform metrics, recent college registrations, and audit logs."""
     repo = SuperAdminRepository(session)
     metrics_data = await repo.get_dashboard_metrics()
+    try:
+        bucket_usage = await asyncio.to_thread(document_storage_service.get_bucket_usage)
+    except Exception as exc:
+        logger.warning("Supabase Storage usage probe failed: %s", str(exc))
+        bucket_usage = None
+
+    supabase_storage_mb = (
+        round(bucket_usage["storage_bytes"] / (1024 * 1024), 4)
+        if bucket_usage and bucket_usage["storage_bytes"] is not None
+        else None
+    )
+    vector_storage_mb = metrics_data.get("vector_storage_mb")
+    metrics_data["supabase_storage_mb"] = supabase_storage_mb
+    metrics_data["supabase_object_count"] = bucket_usage["object_count"] if bucket_usage else None
+    metrics_data["storage_used_mb"] = (
+        round(supabase_storage_mb + vector_storage_mb, 4)
+        if supabase_storage_mb is not None and vector_storage_mb is not None
+        else None
+    )
     recent_colleges = await repo.list_recent_colleges(limit=5)
     audit_logs = await repo.list_audit_logs(limit=5)
 
@@ -456,17 +766,27 @@ async def get_college_admins_and_invitations(
     """Retrieves both active administrator memberships and outstanding invitations."""
     repo = SuperAdminRepository(session)
     reg_repo = RegistrationRepository(session)
+    college_repo = CollegeRepository(session)
 
-    all_admins = await repo.list_college_admins()
-    assigned = [a for a in all_admins if a.get("college_id") == str(college_id)]
+    col = await college_repo.get_by_id(college_id)
+    college_name = col.name if col else None
+
+    assigned = await repo.list_college_admins(college_id=college_id)
     invitations = await reg_repo.list_invitations(college_id=college_id)
+
+    serialized_invitations = []
+    for i in invitations:
+        inv_data = CollegeAdminInvitationResponse.model_validate(i)
+        if not inv_data.college_name and college_name:
+            inv_data.college_name = college_name
+        serialized_invitations.append(inv_data)
 
     return APIResponse(
         success=True,
         message="Retrieved college administrators and invitations",
         data={
             "assigned_admins": [CollegeAdminItem(**a) for a in assigned],
-            "pending_invitations": [CollegeAdminInvitationResponse.model_validate(i) for i in invitations],
+            "pending_invitations": serialized_invitations,
         },
     )
 
@@ -723,38 +1043,84 @@ async def test_ai_provider_connectivity(
     current_admin: User = Depends(require_super_admin),
     session: AsyncSession = Depends(get_db),
 ):
-    """Executes a real-time connectivity probe to measure latency and verify API credentials."""
+    """Runs one bounded provider-specific generation probe without exposing credentials."""
     repo = SuperAdminRepository(session)
     config = await repo.get_ai_config(config_id)
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="AI provider configuration not found.")
+    provider = config.provider_name.strip().lower()
+    model = config.model_name.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,150}", model):
+        raise HTTPException(status_code=422, detail="Configured provider model identifier is invalid.")
 
-    # Simulated active probe with realistic latency telemetry
-    start_time = datetime.now(timezone.utc)
-    latency_ms = 142 if config.provider_name == "gemini" else 215
+    attempts = {
+        "gemini": (settings.GEMINI_API_KEY, ai_provider_service._attempt_gemini),
+        "openai": (settings.OPENAI_API_KEY or settings.SECONDARY_AI_API_KEY, ai_provider_service._attempt_openai),
+        "xkiro": (settings.XKIRO_API_KEY, ai_provider_service._attempt_xkiro),
+    }
+    configured = attempts.get(provider)
+    timeout_seconds = max(1, min(int(config.timeout_seconds or 1), int(settings.AI_TIMEOUT_SECONDS), 30))
+    retries = max(0, min(int(config.max_retries or 0), 2))
+    start = time.monotonic()
+    started_at = datetime.now(timezone.utc)
+    result = None
+    failure_kind = ""
+    if not configured:
+        failure_kind = "UNSUPPORTED_PROVIDER"
+    elif not configured[0] or "placeholder" in configured[0].lower():
+        failure_kind = "CREDENTIALS_UNAVAILABLE"
+    else:
+        for attempt_number in range(retries + 1):
+            try:
+                result = await asyncio.wait_for(
+                    configured[1](
+                        "Reply with the single word OK.",
+                        "This is a connectivity probe. Do not provide other content.",
+                        [],
+                        model,
+                    ),
+                    timeout=timeout_seconds,
+                )
+                if not result.get("text", "").strip():
+                    failure_kind = "EMPTY_RESPONSE"
+                    result = None
+                else:
+                    break
+            except _PermanentFailure:
+                failure_kind = "PROVIDER_REJECTED_REQUEST"
+                break
+            except asyncio.TimeoutError:
+                failure_kind = "TIMEOUT"
+            except Exception as exc:
+                failure_kind = type(exc).__name__[:80]
+            if attempt_number < retries:
+                await asyncio.sleep(min(0.2 * (attempt_number + 1), 0.5))
 
-    # Persist provider telemetry event
+    succeeded = result is not None
+    latency_ms = int((time.monotonic() - start) * 1000)
     provider_event = AIProviderEvent(
         id=uuid.uuid4(),
         config_id=config.id,
-        event_type="SUCCESS",
+        event_type="PROVIDER_PROBE_SUCCESS" if succeeded else "PROVIDER_PROBE_FAILED",
         latency_ms=latency_ms,
-        prompt_tokens=15,
-        completion_tokens=8,
-        error_message=None,
+        prompt_tokens=int(result.get("prompt_tokens", 0)) if result else 0,
+        completion_tokens=int(result.get("completion_tokens", 0)) if result else 0,
+        error_message=None if succeeded else failure_kind,
     )
     session.add(provider_event)
 
     return APIResponse(
-        success=True,
-        message=f"Successfully connected to {config.provider_name} ({config.model_name})",
+        success=succeeded,
+        message=(f"{provider} provider responded successfully." if succeeded else
+                 f"{provider} provider probe did not succeed ({failure_kind or 'UNAVAILABLE'})."),
         data=AIProviderTestResponse(
-            provider_name=config.provider_name,
-            model_name=config.model_name,
-            status="SUCCESS",
+            provider_name=provider,
+            model_name=model,
+            status="SUCCESS" if succeeded else ("UNAVAILABLE" if failure_kind in {"CREDENTIALS_UNAVAILABLE", "UNSUPPORTED_PROVIDER"} else "FAILED"),
             latency_ms=latency_ms,
-            message="Connection verified. Model responded within expected latency threshold.",
-            timestamp=start_time,
+            message=("The configured model returned a response." if succeeded else
+                     "No provider secret or raw provider response is included in this diagnostic."),
+            timestamp=started_at,
         ),
     )
 
@@ -776,16 +1142,24 @@ async def get_usage_analytics(
     repo = SuperAdminRepository(session)
     analytics_row = await repo.get_token_analytics()
 
-    total_queries = analytics_row.total_queries if analytics_row and analytics_row.total_queries else 128
-    prompt_tokens = analytics_row.prompt_tokens if analytics_row and analytics_row.prompt_tokens else 48500
-    completion_tokens = analytics_row.completion_tokens if analytics_row and analytics_row.completion_tokens else 16400
+    total_queries = (await session.execute(
+        select(func.count(ChatMessage.id)).where(func.lower(ChatMessage.sender_role) == "user")
+    )).scalar() or 0
+    prompt_tokens = analytics_row.prompt_tokens if analytics_row else 0
+    completion_tokens = analytics_row.completion_tokens if analytics_row else 0
     total_tokens = prompt_tokens + completion_tokens
-
-    # Top colleges breakdown
-    top_colleges = [
-        {"name": "Ahmedabad Institute of Technology", "queries": 84, "tokens": 42000, "percent": 65.6},
-        {"name": "RC Technical Institute", "queries": 44, "tokens": 22900, "percent": 34.4},
-    ]
+    top_rows = (await session.execute(
+        select(College.name, func.count(ChatMessage.id).label("queries"))
+        .join(ChatSession, ChatSession.college_id == College.id)
+        .join(ChatMessage, ChatMessage.session_id == ChatSession.id)
+        .where(func.lower(ChatMessage.sender_role) == "user")
+        .group_by(College.name).order_by(desc("queries")).limit(5)
+    )).all()
+    total_top_queries = sum(int(row.queries or 0) for row in top_rows)
+    top_colleges = [{
+        "name": row.name, "queries": int(row.queries or 0),
+        "percent": round((int(row.queries or 0) / total_top_queries) * 100, 1) if total_top_queries else 0.0,
+    } for row in top_rows]
 
     return APIResponse(
         success=True,
@@ -795,9 +1169,10 @@ async def get_usage_analytics(
             total_tokens=total_tokens,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            average_latency_ms=float(analytics_row.avg_latency) if analytics_row and analytics_row.avg_latency else 174.5,
-            fallback_rate_percent=1.2,
-            estimated_cost_usd=round((prompt_tokens * 0.00000015) + (completion_tokens * 0.0000006), 4),
+            average_latency_ms=float(analytics_row.avg_latency) if analytics_row else 0.0,
+            fallback_rate_percent=round((analytics_row.fallback_events / analytics_row.total_queries) * 100, 2)
+            if analytics_row and analytics_row.total_queries else 0.0,
+            estimated_cost_usd=None,
             top_colleges=top_colleges,
         ),
     )
@@ -911,21 +1286,130 @@ async def get_health_metrics(
 ):
     """Probes PostgreSQL pool, Redis message broker, and Supabase Storage health."""
     db_ok = False
+    db_latency_ms = None
     try:
+        db_started = time.perf_counter()
         res = await session.execute(text("SELECT 1"))
         db_ok = res.scalar() == 1
+        db_latency_ms = round((time.perf_counter() - db_started) * 1000, 2)
     except Exception:
         db_ok = False
+
+    storage_usage = None
+    storage_ok = False
+    if document_storage_service.is_supabase_configured:
+        try:
+            storage_ok = await asyncio.to_thread(document_storage_service.check_health)
+            storage_usage = await asyncio.to_thread(document_storage_service.get_bucket_usage)
+        except Exception as exc:
+            logger.warning("Supabase Storage health/usage probe failed: %s", str(exc))
+
+    vector_metrics = None
+    if db_ok:
+        try:
+            result = await session.execute(text("""
+                SELECT
+                    (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS pgvector_version,
+                    count(*) FILTER (WHERE embedding IS NOT NULL) AS vector_count,
+                    coalesce(sum(pg_column_size(embedding)) FILTER (WHERE embedding IS NOT NULL), 0) AS vector_bytes,
+                    (
+                        SELECT count(*) FILTER (WHERE c.relrowsecurity)
+                        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = 'public' AND c.relkind = 'r'
+                    ) AS rls_enabled_tables,
+                    (
+                        SELECT count(*) FILTER (WHERE c.relforcerowsecurity)
+                        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = 'public' AND c.relkind = 'r'
+                    ) AS rls_forced_tables,
+                    (
+                        SELECT count(*)
+                        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = 'public' AND c.relkind = 'r'
+                    ) AS public_table_count,
+                    (
+                        SELECT coalesce(sum(pg_relation_size(indexrelid)), 0)
+                        FROM pg_index
+                        WHERE indrelid = 'knowledge_chunks'::regclass
+                          AND pg_get_indexdef(indexrelid) ILIKE '%embedding%'
+                    ) AS index_bytes
+                FROM knowledge_chunks
+            """))
+            vector_metrics = result.mappings().one()
+        except Exception as exc:
+            logger.warning("pgvector usage probe failed: %s", str(exc))
+
+    celery_health = await asyncio.to_thread(get_celery_health)
+    try:
+        gemini_health = await get_persisted_gemini_health(session, settings.gemini_model_list)
+        observed_models = [item for item in gemini_health if item.get("status") != "UNKNOWN"]
+        gemini_observed_status = (
+            "NOT VERIFIED" if not observed_models
+            else "DEGRADED" if any(item.get("status") != "HEALTHY" for item in observed_models)
+            else "HEALTHY"
+        )
+    except Exception as exc:
+        logger.warning("Could not read observed Gemini health: %s", str(exc))
+        gemini_health = []
+        gemini_observed_status = "NOT VERIFIED"
+    smtp_configured = bool(settings.SMTP_HOST and settings.SMTP_FROM_EMAIL)
+    vector_bytes = vector_metrics["vector_bytes"] if vector_metrics else None
+    vector_index_bytes = vector_metrics["index_bytes"] if vector_metrics else None
 
     return APIResponse(
         success=True,
         message="System telemetry active",
         data=PlatformHealthResponse(
-            status="HEALTHY" if db_ok else "DEGRADED",
-            database={"status": "CONNECTED" if db_ok else "DISCONNECTED", "engine": "PostgreSQL 15+", "pgvector": "ENABLED"},
-            redis_broker={"status": "RUNNING", "port": 6379, "pending_tasks": 0},
-            supabase_storage={"status": "CONNECTED", "bucket": settings.SUPABASE_STORAGE_BUCKET_DOCS},
-            celery_workers={"status": "ACTIVE", "workers_online": 4, "concurrency": 4},
+            status=(
+                "HEALTHY"
+                if db_ok
+                and storage_ok
+                and celery_health["redis"] == "CONNECTED"
+                and celery_health["worker_status"] == "CONNECTED"
+                and celery_health["beat_status"] == "CONNECTED"
+                else "DEGRADED"
+            ),
+            database={
+                "status": "CONNECTED" if db_ok else "DISCONNECTED",
+                "latency_ms": db_latency_ms,
+                "rls_enabled_tables": int(vector_metrics["rls_enabled_tables"]) if vector_metrics else None,
+                "rls_forced_tables": int(vector_metrics["rls_forced_tables"]) if vector_metrics else None,
+                "public_table_count": int(vector_metrics["public_table_count"]) if vector_metrics else None,
+                "engine": "PostgreSQL 15+",
+                "pgvector": "ENABLED" if vector_metrics and vector_metrics["pgvector_version"] else "UNAVAILABLE",
+                "pgvector_version": vector_metrics["pgvector_version"] if vector_metrics else None,
+                "vector_count": int(vector_metrics["vector_count"]) if vector_metrics else None,
+                "status": "CONNECTED" if db_ok else "DISCONNECTED",
+                "vector_storage_mb": round(int(vector_bytes) / (1024 * 1024), 4) if vector_bytes is not None else None,
+                "vector_index_storage_mb": round(int(vector_index_bytes) / (1024 * 1024), 4) if vector_index_bytes is not None else None,
+            },
+            redis_broker={"status": celery_health["redis"]},
+            supabase_storage={
+                "status": "CONNECTED" if storage_ok else ("NOT CONFIGURED" if not document_storage_service.is_supabase_configured else "DISCONNECTED"),
+                "bucket": settings.SUPABASE_STORAGE_BUCKET_DOCS,
+                "object_count": storage_usage["object_count"] if storage_usage else None,
+                "storage_used_mb": (
+                    round(storage_usage["storage_bytes"] / (1024 * 1024), 4)
+                    if storage_usage and storage_usage["storage_bytes"] is not None
+                    else None
+                ),
+            },
+            celery_workers={
+                "status": celery_health["worker_status"],
+                "workers_online": celery_health["workers_online"],
+                "beat_status": celery_health["beat_status"],
+            },
+            smtp={"status": "NOT CONFIGURED" if not smtp_configured else "NOT VERIFIED"},
+            ocr={
+                "status": "NOT VERIFIED" if ocr_engine.is_available else "NOT CONFIGURED",
+                "executable_found": ocr_engine.is_available,
+            },
+            gemini={
+                "status": "NOT CONFIGURED" if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY.startswith("placeholder") else "NOT VERIFIED",
+                "configured": bool(settings.GEMINI_API_KEY and not settings.GEMINI_API_KEY.startswith("placeholder")),
+                "observed_status": gemini_observed_status,
+                "observed_models": gemini_health,
+            },
             timestamp=datetime.now(timezone.utc),
         ),
     )
@@ -942,12 +1426,17 @@ async def get_health_metrics(
 )
 async def get_system_settings(
     current_admin: User = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_db),
 ):
     """Retrieves platform-wide configuration toggles."""
+    result = await session.execute(
+        select(SystemSetting.value).where(SystemSetting.key == "global")
+    )
+    values = {**_default_system_settings(), **(result.scalar_one_or_none() or {})}
     return APIResponse(
         success=True,
         message="System settings retrieved",
-        data=SystemSettingsResponse(**SYSTEM_SETTINGS),
+        data=SystemSettingsResponse(**values),
     )
 
 
@@ -962,21 +1451,37 @@ async def update_system_settings(
     session: AsyncSession = Depends(get_db),
 ):
     """Updates global platform operational parameters."""
+    if (
+        req.rag_similarity_threshold is not None
+        and req.rag_similarity_threshold != settings.RAG_SIMILARITY_THRESHOLD
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "RAG similarity threshold is deployment configuration. "
+                "Set RAG_SIMILARITY_THRESHOLD in the backend environment and restart the service."
+            ),
+        )
     repo = SuperAdminRepository(session)
 
-    if req.allow_college_registration is not None:
-        SYSTEM_SETTINGS["allow_college_registration"] = req.allow_college_registration
-    if req.default_language is not None:
-        SYSTEM_SETTINGS["default_language"] = req.default_language
-    if req.max_pdf_upload_mb is not None:
-        SYSTEM_SETTINGS["max_pdf_upload_mb"] = req.max_pdf_upload_mb
-    if req.rate_limit_per_minute is not None:
-        SYSTEM_SETTINGS["rate_limit_per_minute"] = req.rate_limit_per_minute
-    if req.maintenance_mode is not None:
-        SYSTEM_SETTINGS["maintenance_mode"] = req.maintenance_mode
-    if req.rag_similarity_threshold is not None:
-        SYSTEM_SETTINGS["rag_similarity_threshold"] = req.rag_similarity_threshold
-
+    patch_values = req.model_dump(exclude_unset=True, exclude_none=True)
+    if patch_values:
+        statement = pg_insert(SystemSetting).values(
+            key="global", value=patch_values, updated_by=current_admin.id
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[SystemSetting.key],
+            set_={
+                "value": SystemSetting.value.op("||")(statement.excluded.value),
+                "updated_by": statement.excluded.updated_by,
+                "updated_at": func.now(),
+            },
+        )
+        await session.execute(statement)
+    result = await session.execute(
+        select(SystemSetting.value).where(SystemSetting.key == "global")
+    )
+    values = {**_default_system_settings(), **(result.scalar_one_or_none() or {})}
     # Log audit event
     await repo.create_audit_log(
         AuditLog(
@@ -985,12 +1490,12 @@ async def update_system_settings(
             action_type="SYSTEM_SETTINGS_UPDATED",
             target_entity="system_settings",
             target_id=uuid.uuid4(),
-            payload_diff=req.model_dump(exclude_unset=True),
+            payload_diff=patch_values,
         )
     )
 
     return APIResponse(
         success=True,
         message="System settings updated successfully",
-        data=SystemSettingsResponse(**SYSTEM_SETTINGS),
+        data=SystemSettingsResponse(**values),
     )

@@ -30,8 +30,8 @@ export default function WebsiteSourcesPage() {
   const [newForm, setNewForm] = useState({
     base_url: "",
     allowed_subdomains: "",
-    max_depth: 2,
-    max_pages: 50,
+    max_depth: 3,
+    max_pages: 200,
     crawl_frequency: "WEEKLY",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -72,8 +72,8 @@ export default function WebsiteSourcesPage() {
         setNewForm({
           base_url: "",
           allowed_subdomains: "",
-          max_depth: 2,
-          max_pages: 50,
+          max_depth: 3,
+          max_pages: 200,
           crawl_frequency: "WEEKLY",
         });
         fetchSources();
@@ -327,12 +327,12 @@ export default function WebsiteSourcesPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[#A1A1AA] font-medium mb-1">
-                    Max Link Depth (1-5)
+                    Max Link Depth (1-6)
                   </label>
                   <input
                     type="number"
                     min="1"
-                    max="5"
+                    max="6"
                     value={newForm.max_depth}
                     onChange={(e) => setNewForm({ ...newForm, max_depth: parseInt(e.target.value) })}
                     className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] font-mono focus:outline-none focus:border-[#10B981]"
@@ -340,12 +340,12 @@ export default function WebsiteSourcesPage() {
                 </div>
                 <div>
                   <label className="block text-[#A1A1AA] font-medium mb-1">
-                    Max Page Cap (5-500)
+                    Max Page Cap (5-2500)
                   </label>
                   <input
                     type="number"
                     min="5"
-                    max="500"
+                    max="2500"
                     value={newForm.max_pages}
                     onChange={(e) => setNewForm({ ...newForm, max_pages: parseInt(e.target.value) })}
                     className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] font-mono focus:outline-none focus:border-[#10B981]"

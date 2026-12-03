@@ -33,8 +33,8 @@ VALUES (
     '22222222-2222-2222-2222-222222222222',
     'RC Technical Institute',
     'rcti-college',
-    'rcti.cteguj.org',
-    'info@rcti.cteguj.org',
+    'rcti.ac.in',
+    'info@rcti.ac.in',
     '+91-79-27664785',
     'APPROVED',
     TRUE

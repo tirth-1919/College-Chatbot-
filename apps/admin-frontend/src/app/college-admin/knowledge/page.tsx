@@ -287,7 +287,7 @@ export default function KnowledgeBaseExplorerPage() {
 
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-[#71717A]">Verification:</span>
-          {["ALL", "PUBLISHED", "APPROVED", "PENDING_REVIEW", "REJECTED"].map((s) => (
+          {["ALL", "PUBLISHED", "APPROVED", "PENDING_REVIEW", "STALE", "REJECTED"].map((s) => (
             <button
               key={s}
               onClick={() => setStatusFilter(s)}

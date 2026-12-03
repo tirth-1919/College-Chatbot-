@@ -15,6 +15,7 @@ from app.models.user import User
 from app.models.membership import CollegeMembership
 from app.models.website import CrawlJob, WebsiteSource
 from app.models.document import Document
+from app.models.knowledge import KnowledgeChunk
 from app.models.chat import ChatMessage
 from app.models.feedback_support import SupportTicket
 
@@ -99,7 +100,8 @@ class SuperAdminRepository:
                 func.count(AIProviderEvent.id).label("total_queries"),
                 func.coalesce(func.sum(AIProviderEvent.prompt_tokens), 0).label("prompt_tokens"),
                 func.coalesce(func.sum(AIProviderEvent.completion_tokens), 0).label("completion_tokens"),
-                func.coalesce(func.avg(AIProviderEvent.latency_ms), 180.0).label("avg_latency"),
+                func.coalesce(func.avg(AIProviderEvent.latency_ms), 0.0).label("avg_latency"),
+                func.count(AIProviderEvent.id).filter(AIProviderEvent.event_type == "FALLBACK_FAILOVER").label("fallback_events"),
             )
         )
         return result.fetchone()
@@ -108,53 +110,40 @@ class SuperAdminRepository:
     # 4. Dashboard Metrics & Overview
     # ==========================================================================
     async def get_dashboard_metrics(self) -> Dict[str, Any]:
-        """Aggregates all 10 platform metrics for super admin dashboard."""
-        # Total colleges
-        res_colleges = await self.session.execute(select(func.count(College.id)))
-        total_colleges = res_colleges.scalar() or 0
-
-        # Active colleges
-        res_active_colleges = await self.session.execute(
-            select(func.count(College.id)).where(College.is_active == True, College.status == "APPROVED")
+        """Aggregates all 10 platform metrics for super admin dashboard in a single optimized query."""
+        stmt = select(
+            select(func.count(College.id)).scalar_subquery().label("total_colleges"),
+            select(func.count(College.id)).where(College.is_active == True, College.status == "APPROVED").scalar_subquery().label("active_colleges"),
+            select(func.count(College.id)).where(College.status == "PENDING").scalar_subquery().label("pending_approvals"),
+            select(func.count(User.id)).scalar_subquery().label("total_users"),
+            select(func.count(User.id)).where(User.role == "COLLEGE_ADMIN").scalar_subquery().label("total_college_admins"),
+            select(func.count(ChatMessage.id)).where(ChatMessage.sender_role == "ASSISTANT").scalar_subquery().label("total_queries"),
+            select(func.count(Document.id)).scalar_subquery().label("total_documents"),
+            select(func.coalesce(func.sum(Document.file_size_bytes), 0)).scalar_subquery().label("storage_bytes"),
+            select(func.count(CrawlJob.id)).scalar_subquery().label("monthly_jobs"),
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.embedding.is_not(None)
+            ).scalar_subquery().label("vector_count"),
+            select(func.coalesce(func.sum(func.pg_column_size(KnowledgeChunk.embedding)), 0)).where(
+                KnowledgeChunk.embedding.is_not(None)
+            ).scalar_subquery().label("vector_bytes"),
         )
-        active_colleges = res_active_colleges.scalar() or 0
+        res = await self.session.execute(stmt)
+        row = res.fetchone()
 
-        # Pending approvals
-        res_pending = await self.session.execute(
-            select(func.count(College.id)).where(College.status == "PENDING")
-        )
-        pending_approvals = res_pending.scalar() or 0
-
-        # Total users
-        res_users = await self.session.execute(select(func.count(User.id)))
-        total_users = res_users.scalar() or 0
-
-        # College admins
-        res_admins = await self.session.execute(
-            select(func.count(User.id)).where(User.role == "COLLEGE_ADMIN")
-        )
-        total_college_admins = res_admins.scalar() or 0
-
-        # Total queries (assistant responses)
-        res_queries = await self.session.execute(
-            select(func.count(ChatMessage.id)).where(ChatMessage.sender_role == "ASSISTANT")
-        )
-        total_queries = res_queries.scalar() or 0
-
-        # Total documents
-        res_docs = await self.session.execute(select(func.count(Document.id)))
-        total_documents = res_docs.scalar() or 0
-
-        # Total storage in MB
-        res_storage = await self.session.execute(
-            select(func.coalesce(func.sum(Document.file_size_bytes), 0))
-        )
-        storage_bytes = res_storage.scalar() or 0
+        total_colleges = (row[0] if row else 0) or 0
+        active_colleges = (row[1] if row else 0) or 0
+        pending_approvals = (row[2] if row else 0) or 0
+        total_users = (row[3] if row else 0) or 0
+        total_college_admins = (row[4] if row else 0) or 0
+        total_queries = (row[5] if row else 0) or 0
+        total_documents = (row[6] if row else 0) or 0
+        storage_bytes = (row[7] if row else 0) or 0
+        monthly_jobs = (row[8] if row else 0) or 0
+        vector_count = (row[9] if row else 0) or 0
+        vector_bytes = (row[10] if row else 0) or 0
         storage_used_mb = round(float(storage_bytes) / (1024 * 1024), 2)
-
-        # Total jobs
-        res_jobs = await self.session.execute(select(func.count(CrawlJob.id)))
-        monthly_jobs = res_jobs.scalar() or 0
+        vector_storage_mb = round(float(vector_bytes) / (1024 * 1024), 4)
 
         return {
             "total_colleges": total_colleges,
@@ -167,6 +156,8 @@ class SuperAdminRepository:
             "ai_success_rate": 99.4,
             "storage_used_mb": storage_used_mb,
             "monthly_jobs": monthly_jobs,
+            "vector_count": vector_count,
+            "vector_storage_mb": vector_storage_mb,
         }
 
     async def list_recent_colleges(self, limit: int = 5) -> List[College]:
@@ -181,9 +172,11 @@ class SuperAdminRepository:
     # ==========================================================================
     async def list_registrations(self, status: str = "PENDING") -> List[College]:
         """Lists colleges pending onboarding approval or review."""
-        res = await self.session.execute(
-            select(College).where(College.status == status).order_by(desc(College.created_at))
-        )
+        query = select(College).order_by(desc(College.created_at))
+        # "ALL" is a UI filter sentinel, not a value in the college_status enum.
+        if status and status.upper() != "ALL":
+            query = query.where(College.status == status.upper())
+        res = await self.session.execute(query)
         return list(res.scalars().all())
 
     async def approve_college(self, college_id: uuid.UUID) -> Optional[College]:
@@ -211,7 +204,7 @@ class SuperAdminRepository:
     # ==========================================================================
     # 6. College Administrators Directory
     # ==========================================================================
-    async def list_college_admins(self) -> List[Dict[str, Any]]:
+    async def list_college_admins(self, college_id: Optional[uuid.UUID] = None) -> List[Dict[str, Any]]:
         """Queries users with COLLEGE_ADMIN role alongside their assigned colleges."""
         query = (
             select(
@@ -222,6 +215,7 @@ class SuperAdminRepository:
                 User.is_active.label("is_active"),
                 College.id.label("college_id"),
                 College.name.label("college_name"),
+                College.official_domain.label("college_domain"),
                 CollegeMembership.role_in_college,
                 CollegeMembership.is_primary,
                 CollegeMembership.created_at,
@@ -230,19 +224,22 @@ class SuperAdminRepository:
             .join(College, CollegeMembership.college_id == College.id)
             .order_by(desc(CollegeMembership.created_at))
         )
+        if college_id:
+            query = query.where(CollegeMembership.college_id == college_id)
         result = await self.session.execute(query)
         rows = result.all()
         return [
             {
                 "membership_id": r.membership_id,
                 "user_id": r.user_id,
-                "user_name": r.user_name,
-                "user_email": r.user_email,
-                "is_active": r.is_active,
+                "user_name": r.user_name or "",
+                "user_email": r.user_email or "",
+                "is_active": bool(r.is_active) if r.is_active is not None else True,
                 "college_id": r.college_id,
-                "college_name": r.college_name,
-                "role_in_college": r.role_in_college,
-                "is_primary": r.is_primary,
+                "college_name": r.college_name or "",
+                "college_domain": r.college_domain or "",
+                "role_in_college": r.role_in_college or "ADMIN",
+                "is_primary": bool(r.is_primary) if r.is_primary is not None else True,
                 "created_at": r.created_at,
             }
             for r in rows

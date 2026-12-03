@@ -96,6 +96,8 @@ export interface ProfileAssetUploadResult {
 export interface CollegeDashboardStats {
   total_website_sources: number;
   total_crawled_pages: number;
+  stale_pages_count: number;
+  last_website_verification_at?: string | null;
   total_documents: number;
   pending_reviews: number;
   published_chunks: number;
@@ -104,6 +106,7 @@ export interface CollegeDashboardStats {
   recent_documents_count: number;
   satisfaction_score: number;
   open_tickets_count: number;
+  stale_knowledge_chunks_count: number;
 }
 
 export interface WebsiteSource {
@@ -172,6 +175,7 @@ export interface DocumentDetail {
     | "VALIDATING"
     | "QUEUED"
     | "PROCESSING"
+    | "INDEXING"
     | "OCR_PROCESSING"
     | "EXTRACTED"
     | "PENDING_REVIEW"
@@ -237,6 +241,16 @@ export interface KnowledgeChunk {
   updated_at?: string;
 }
 
+export interface AutoFaqCandidate {
+  question_key: string;
+  question_text: string;
+  answer_text: string;
+  occurrence_count: number;
+  evidence_chunk_ids: string[];
+  source_citations: Array<{ title?: string; url?: string }>;
+  last_answered_at: string;
+}
+
 export interface ExtractedFact {
   id: string;
   college_id: string;
@@ -270,11 +284,33 @@ export interface CollegeAnalytics {
   unanswered_questions: Array<string | { query?: string; question?: string; count?: number; occurrence_count?: number; last_asked_at?: string; sample_session_id?: string }>;
   source_usage?: Record<string, number>;
   source_distribution?: Record<string, number>;
+  peak_usage_heatmap?: Array<{ weekday: number; hour: number; question_count: number }>;
+  engagement_score?: number | null;
+  returning_student_rate?: number | null;
+  multi_turn_session_rate?: number | null;
+  feedback_participation_rate?: number | null;
+  engagement_active_students?: number;
+  rag_grounded_answer_rate?: number | null;
+  rag_grounded_answers?: number;
+  rag_assistant_answers?: number;
+  rag_health_status?: "NO_DATA" | "RED" | "AMBER" | "GREEN";
+  knowledge_suggestions?: string[];
   badge_distribution?: Record<string, number>;
   category_distribution?: Record<string, number>;
   positive_feedback_count?: number;
   negative_feedback_count?: number;
   category_breakdown?: Record<string, number>;
+}
+
+export interface CollegeIntentAnalytics {
+  college_id: string;
+  time_range: string;
+  total_questions: number;
+  categories: Array<{
+    intent: string;
+    question_count: number;
+    percentage: number;
+  }>;
 }
 
 export interface CollegeSupportTicketReply {
@@ -320,8 +356,15 @@ export interface CollegeFeedback {
   category?: string;
   comment?: string | null;
   comments?: string | null;
+  question?: string | null;
+  answer?: string | null;
+  review_status?: "OPEN" | "IN_PROGRESS" | "RESOLVED" | "DISMISSED";
+  reviewed_at?: string | null;
+  review_notes?: string | null;
   created_at: string;
 }
+
+export type FeedbackReviewStatus = "OPEN" | "IN_PROGRESS" | "RESOLVED" | "DISMISSED";
 
 export interface CollegeNotification {
   id: string;

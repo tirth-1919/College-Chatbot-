@@ -220,6 +220,7 @@ async def run_frontend_tests() -> Dict[str, Any]:
 
                 # Listen for console errors
                 console_errors = []
+                expected_registration_failure = False
                 page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
 
                 # Test A: User Landing Page Render & Interactive Elements
@@ -227,6 +228,9 @@ async def run_frontend_tests() -> Dict[str, Any]:
                     t0 = time.time()
                     try:
                         resp = await page.goto(f"{USER_FRONTEND_URL}/", wait_until="domcontentloaded", timeout=10000)
+                        # Allow Next.js link prefetches to finish before the
+                        # test performs a hard navigation to the login route.
+                        await page.wait_for_load_state("networkidle", timeout=5000)
                         duration_ms = (time.time() - t0) * 1000
                         title = await page.title()
                         has_nav = await page.locator("nav").count() > 0 or await page.locator("header").count() > 0
@@ -256,6 +260,9 @@ async def run_frontend_tests() -> Dict[str, Any]:
                     t0 = time.time()
                     try:
                         await page.goto(f"{USER_FRONTEND_URL}/login", wait_until="domcontentloaded", timeout=10000)
+                        await page.wait_for_load_state("networkidle", timeout=5000)
+                        await page.locator("input[type='email']").first.wait_for(state="visible", timeout=5000)
+                        await page.locator("input[type='password']").first.wait_for(state="visible", timeout=5000)
                         duration_ms = (time.time() - t0) * 1000
                         email_input = await page.locator("input[type='email'], input[name='email'], input[id*='email']").count() > 0
                         pwd_input = await page.locator("input[type='password']").count() > 0
@@ -281,11 +288,70 @@ async def run_frontend_tests() -> Dict[str, Any]:
                             "message": f"Form element verification failed: {e}"
                         })
 
+                    # Registration API failures must stay visible as failures;
+                    # intercept the request so this synthetic form never writes
+                    # to any database.
+                    t0 = time.time()
+                    try:
+                        registration_requests = []
+                        expected_registration_failure = False
+
+                        async def reject_registration(route):
+                            nonlocal expected_registration_failure
+                            expected_registration_failure = True
+                            registration_requests.append(route.request.url)
+                            await route.fulfill(
+                                status=503,
+                                content_type="application/json",
+                                body='{"detail":"Registration service unavailable"}',
+                            )
+
+                        await page.route("**/college-registrations", reject_registration)
+                        await page.goto(f"{USER_FRONTEND_URL}/register-college", wait_until="domcontentloaded", timeout=10000)
+                        await page.wait_for_load_state("networkidle", timeout=5000)
+                        fields = page.locator("form input")
+                        await fields.nth(0).fill("Synthetic Test College")
+                        await fields.nth(3).fill("synthetic-test.edu.in")
+                        await fields.nth(4).fill("office@synthetic-test.edu.in")
+                        await page.get_by_role("button", name="Next Step").click()
+                        await page.get_by_role("button", name="Next Step").click()
+                        await page.get_by_role("button", name="Next Step").click()
+                        await page.locator("form input[type='text']").first.fill("Synthetic Test Admin")
+                        await page.locator("form input[type='email']").first.fill("admin@synthetic-test.edu.in")
+                        await page.locator("form input[type='password']").nth(0).fill("test-password-only")
+                        await page.locator("form input[type='password']").nth(1).fill("test-password-only")
+                        await page.get_by_role("button", name="Submit Registration").click()
+                        await page.get_by_text("Registration service unavailable", exact=False).wait_for(state="visible", timeout=8000)
+                        success_view = await page.get_by_text("Application Submitted for Review", exact=True).count()
+                        tracking_code = await page.get_by_text("Your Tracking Code", exact=True).count()
+                        passed = bool(registration_requests) and success_view == 0 and tracking_code == 0
+                        results.append({
+                            "test": "Playwright UI: Registration API Failure Is Not Reported As Success",
+                            "status": "PASS" if passed else "FAIL",
+                            "duration_ms": (time.time() - t0) * 1000,
+                            "message": f"Intercepted request: {bool(registration_requests)}, success view: {success_view}, tracking code: {tracking_code}",
+                        })
+                        await page.unroute("**/college-registrations", reject_registration)
+                    except Exception as e:
+                        try:
+                            await page.unroute("**/college-registrations")
+                        except Exception:
+                            pass
+                        results.append({
+                            "test": "Playwright UI: Registration API Failure Is Not Reported As Success",
+                            "status": "FAIL",
+                            "duration_ms": (time.time() - t0) * 1000,
+                            "message": f"Registration failure flow verification failed: {e}",
+                        })
+
                 # Test C: Admin Login Page Form Verification
                 if admin_fe_up:
                     t0 = time.time()
                     try:
                         await page.goto(f"{ADMIN_FRONTEND_URL}/login", wait_until="domcontentloaded", timeout=10000)
+                        await page.wait_for_load_state("networkidle", timeout=5000)
+                        await page.locator("input[type='email']").first.wait_for(state="visible", timeout=5000)
+                        await page.locator("input[type='password']").first.wait_for(state="visible", timeout=5000)
                         duration_ms = (time.time() - t0) * 1000
                         email_input = await page.locator("input[type='email'], input[name='email'], input[id*='email']").count() > 0
                         pwd_input = await page.locator("input[type='password']").count() > 0
@@ -312,7 +378,12 @@ async def run_frontend_tests() -> Dict[str, Any]:
 
                 # Test D: Check Browser Console Errors
                 # Filter known harmless warnings if any
-                critical_errors = [e for e in console_errors if "favicon" not in e.lower() and "404" not in e.lower()]
+                critical_errors = [
+                    e for e in console_errors
+                    if "favicon" not in e.lower()
+                    and "404" not in e.lower()
+                    and not (expected_registration_failure and "503 (service unavailable)" in e.lower())
+                ]
                 results.append({
                     "test": "Browser Console Cleanliness (Hydration/Runtime Errors)",
                     "status": "PASS" if len(critical_errors) == 0 else "WARN",

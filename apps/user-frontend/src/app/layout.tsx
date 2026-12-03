@@ -4,8 +4,13 @@ import { Navbar } from "@/components/Navbar";
 import { ThemeProvider } from "@/context/ThemeContext";
 
 export const metadata: Metadata = {
-  title: "AI FAQ Colleges Chatbot | Verified College Intelligence",
+  title: "AI FAQ Chat Bot | Verified College Intelligence",
   description: "Accurate, source-grounded college information powered by official websites, brochures, and AI.",
+  icons: {
+    icon: "/favicon.ico",
+    shortcut: "/favicon.ico",
+    apple: "/icon-192.png",
+  },
 };
 
 export default function RootLayout({

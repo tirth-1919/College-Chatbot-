@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select, update, desc, or_, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.college import College
 from app.models.user import User
@@ -563,22 +564,32 @@ class RegistrationRepository:
         authenticated_user_id: Optional[uuid.UUID] = None,
     ) -> Tuple[bool, str, Optional[User], Optional[uuid.UUID], bool]:
         """Atomically accepts an invitation and lets the database enforce its lifecycle."""
-        result = await self.session.execute(
-            text(
-                "SELECT * FROM public.accept_college_admin_invitation("
-                ":token, :full_name, :password_hash, :authenticated_user_id)"
-            ),
-            {
-                "token": token.strip(),
-                "full_name": full_name.strip(),
-                "password_hash": (
-                    hash_password(password)
-                    if authenticated_user_id is None and password is not None
-                    else None
+        try:
+            result = await self.session.execute(
+                text(
+                    "SELECT * FROM public.accept_college_admin_invitation("
+                    ":token, :full_name, :password_hash, :authenticated_user_id)"
                 ),
-                "authenticated_user_id": authenticated_user_id,
-            },
-        )
+                {
+                    "token": token.strip(),
+                    "full_name": full_name.strip(),
+                    "password_hash": (
+                        hash_password(password)
+                        if authenticated_user_id is None and password is not None
+                        else None
+                    ),
+                    "authenticated_user_id": authenticated_user_id,
+                },
+            )
+        except DBAPIError as exc:
+            orig = getattr(exc, "orig", None)
+            sqlstate = getattr(orig, "sqlstate", None)
+            if sqlstate in {"22023", "42501"}:
+                raw_msg = getattr(orig, "message", None) or str(orig or exc).splitlines()[0].strip()
+                if raw_msg.startswith("<class '") and ">: " in raw_msg:
+                    raw_msg = raw_msg.split(">: ", 1)[1].strip()
+                return False, raw_msg, None, None, False
+            raise
         accepted = result.mappings().one_or_none()
         if not accepted:
             return False, "Invitation could not be accepted.", None, None, False

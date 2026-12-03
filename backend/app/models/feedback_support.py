@@ -6,7 +6,7 @@ Entities for capturing message ratings, support tickets, and threaded resolution
 import uuid
 from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID, ENUM as PG_ENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, UUIDPrimaryKeyMixin, utc_now
@@ -21,6 +21,12 @@ class Feedback(Base, UUIDPrimaryKeyMixin):
     """Student feedback and rating on individual assistant answers."""
 
     __tablename__ = "feedback"
+    __table_args__ = (
+        CheckConstraint(
+            "review_status IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED')",
+            name="ck_feedback_review_status",
+        ),
+    )
 
     college_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -50,12 +56,24 @@ class Feedback(Base, UUIDPrimaryKeyMixin):
         String(50), default="ACCURACY", nullable=False
     )  # ACCURACY, MISSING_INFO, INCORRECT_INFO, TECHNICAL_ISSUE, GENERAL
     comments: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    review_status: Mapped[str] = mapped_column(
+        String(20), default="OPEN", server_default="OPEN", nullable=False
+    )
+    reviewed_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     # Relationships
     college: Mapped["College"] = relationship("College", back_populates="feedbacks")
     message: Mapped["ChatMessage"] = relationship("ChatMessage", back_populates="feedbacks")
-    user: Mapped[Optional["User"]] = relationship("User", back_populates="feedbacks")
+    user: Mapped[Optional["User"]] = relationship(
+        "User", back_populates="feedbacks", foreign_keys=[user_id]
+    )
 
 
 class SupportTicket(Base, UUIDPrimaryKeyMixin):

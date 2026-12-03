@@ -5,7 +5,7 @@ Strictly multi-tenant schemas for college admin workspace operations.
 
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -198,8 +198,8 @@ class WebsiteSourceCreateRequest(BaseModel):
 
     base_url: str = Field(description="Must belong to verified institutional domain")
     allowed_subdomains: Optional[str] = None
-    max_depth: int = Field(default=2, ge=1, le=5)
-    max_pages: int = Field(default=50, ge=5, le=500)
+    max_depth: int = Field(default=3, ge=1, le=6)
+    max_pages: int = Field(default=200, ge=5, le=2500)
     crawl_frequency: str = Field(default="WEEKLY")
 
 
@@ -207,8 +207,8 @@ class WebsiteSourceUpdateRequest(BaseModel):
     """Payload to update website source crawling parameters."""
 
     allowed_subdomains: Optional[str] = None
-    max_depth: Optional[int] = Field(default=None, ge=1, le=5)
-    max_pages: Optional[int] = Field(default=None, ge=5, le=500)
+    max_depth: Optional[int] = Field(default=None, ge=1, le=6)
+    max_pages: Optional[int] = Field(default=None, ge=5, le=2500)
     crawl_frequency: Optional[str] = None
     is_active: Optional[bool] = None
 
@@ -352,6 +352,7 @@ class WebsitePageResponse(BaseModel):
     cleaned_text: str
     content_length: Optional[int] = 0
     http_status: int
+    is_stale: bool = False
     fetched_at: datetime
 
     class Config:
@@ -480,6 +481,31 @@ class KnowledgeReviewDecisionRequest(BaseModel):
     comments: Optional[str] = None
 
 
+class UnansweredQuestionStatusRequest(BaseModel):
+    status: str = Field(..., pattern="^(IN_REVIEW|DISMISSED|OPEN)$")
+    notes: Optional[str] = Field(None, max_length=2000)
+
+
+class UnansweredQuestionAnswerRequest(BaseModel):
+    answer_text: str = Field(..., min_length=10, max_length=12000)
+    source_chunk_ids: List[uuid.UUID] = Field(..., min_length=1, max_length=5)
+    notes: Optional[str] = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def unique_sources(self):
+        if len(set(self.source_chunk_ids)) != len(self.source_chunk_ids):
+            raise ValueError("source_chunk_ids must be unique")
+        if not self.answer_text.strip():
+            raise ValueError("answer_text cannot be blank")
+        return self
+
+
+class AutoFaqDraftRequest(BaseModel):
+    """Select a current, frequently asked verified answer for draft creation."""
+
+    question_key: str = Field(..., min_length=64, max_length=64, pattern="^[a-f0-9]{64}$")
+
+
 class BulkKnowledgeReviewRequest(BaseModel):
     """Bulk approval or rejection of pending knowledge chunks."""
 
@@ -589,17 +615,31 @@ class CollegeSupportTicketResolution(BaseModel):
 
 
 class CollegeFeedbackResponse(BaseModel):
-    """Student rating and comments serialization."""
+    """Student rating, conversation context, and review state."""
 
     id: uuid.UUID
     message_id: uuid.UUID
+    session_id: Optional[uuid.UUID] = None
     user_email: Optional[str] = None
     rating: int
+    category: Optional[str] = None
     comments: Optional[str] = None
+    question: Optional[str] = None
+    answer: Optional[str] = None
+    review_status: str = "OPEN"
+    reviewed_at: Optional[datetime] = None
+    review_notes: Optional[str] = None
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class CollegeFeedbackReviewRequest(BaseModel):
+    """College Admin action for a negative-feedback review item."""
+
+    status: Literal["OPEN", "IN_PROGRESS", "RESOLVED", "DISMISSED"]
+    review_notes: Optional[str] = Field(default=None, max_length=5000)
 
 
 class CollegeNotificationItem(BaseModel):
@@ -621,6 +661,8 @@ class CollegeDashboardStats(BaseModel):
 
     total_website_sources: int
     total_crawled_pages: int
+    stale_pages_count: int = 0
+    last_website_verification_at: Optional[datetime] = None
     total_documents: int
     pending_reviews: int
     published_chunks: int
@@ -629,6 +671,7 @@ class CollegeDashboardStats(BaseModel):
     recent_documents_count: int
     satisfaction_score: float
     open_tickets_count: int
+    stale_knowledge_chunks_count: int = 0
 
 
 class CollegeAdminDashboardResponse(BaseModel):

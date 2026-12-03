@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
     ADMIN_FRONTEND_URL: str = "http://localhost:3001"
+    USER_FRONTEND_URL: str = "http://localhost:3000"
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:3001",
@@ -79,7 +80,13 @@ class Settings(BaseSettings):
             pass
 
         environment = self.ENVIRONMENT.strip().lower()
-        is_local_environment = environment in {"development", "dev", "local", "test"}
+        is_local_environment = environment in {
+            "development",
+            "dev",
+            "local",
+            "test",
+            "staging",
+        }
         if is_loopback and not is_local_environment:
             raise ValueError("Localhost ADMIN_FRONTEND_URL is allowed only in development or test.")
         if parsed.scheme == "http" and not (is_loopback and is_local_environment):
@@ -88,6 +95,54 @@ class Settings(BaseSettings):
             raise ValueError("Production ADMIN_FRONTEND_URL must use HTTPS.")
 
         self.ADMIN_FRONTEND_URL = raw_url.rstrip("/")
+        return self
+
+    @model_validator(mode="after")
+    def validate_user_frontend_url(self):
+        raw_url = self.USER_FRONTEND_URL.strip()
+        parsed = urlsplit(raw_url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+            or any(character.isspace() for character in raw_url)
+            or "\\" in raw_url
+        ):
+            raise ValueError(
+                "USER_FRONTEND_URL must be an absolute HTTP(S) origin without credentials, path, query, or fragment."
+            )
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("USER_FRONTEND_URL contains an invalid port.") from exc
+
+        hostname = parsed.hostname.rstrip(".").lower()
+        is_loopback = hostname == "localhost" or hostname.endswith(".localhost")
+        try:
+            is_loopback = is_loopback or ip_address(hostname).is_loopback
+        except ValueError:
+            pass
+
+        environment = self.ENVIRONMENT.strip().lower()
+        is_local_environment = environment in {
+            "development",
+            "dev",
+            "local",
+            "test",
+            "staging",
+        }
+        if is_loopback and not is_local_environment:
+            raise ValueError("Localhost USER_FRONTEND_URL is allowed only in development or test.")
+        if parsed.scheme == "http" and not (is_loopback and is_local_environment):
+            raise ValueError("HTTP USER_FRONTEND_URL is allowed only for a development loopback host.")
+        if environment in {"production", "prod"} and parsed.scheme != "https":
+            raise ValueError("Production USER_FRONTEND_URL must use HTTPS.")
+
+        self.USER_FRONTEND_URL = raw_url.rstrip("/")
         return self
 
     @field_validator("SMTP_HOST", "SMTP_USERNAME", "SMTP_FROM_EMAIL", mode="before")
@@ -113,7 +168,7 @@ class Settings(BaseSettings):
     )
     DATABASE_URL_SYNC: Optional[str] = Field(
         default=None,
-        description="Sync PostgreSQL URI for Alembic migrations (psycopg2). Uses DATABASE_URL credentials if not set explicitly.",
+        description="Optional non-production sync PostgreSQL URI for migration tooling. Production uses DATABASE_APP_ROLE_URL.",
     )
 
     # Supabase Cloud & Storage Configuration
@@ -146,12 +201,17 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
+    CELERY_WORKERS_ENABLED: bool = True
 
     # AI Configuration
+    AI_PROVIDER_CALLS_ENABLED: bool = True
     GEMINI_API_KEY: str = "placeholder-gemini-key"
-    GEMINI_DEFAULT_MODEL: str = "gemini-3.8-flash"
-    GEMINI_EMBEDDING_MODEL: str = "text-embedding-004"
+    GEMINI_DEFAULT_MODEL: str = "gemini-3.5-flash"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIMENSION: int = 768
+    RAG_SIMILARITY_THRESHOLD: float = Field(default=0.35, ge=0.0, le=1.0)
+    TESSERACT_CMD: Optional[str] = None
+    TESSERACT_DEFAULT_LANG: str = "eng"
 
     SECONDARY_AI_ENABLED: bool = False
     SECONDARY_AI_PROVIDER: str = "openai"
@@ -160,9 +220,9 @@ class Settings(BaseSettings):
 
     # Provider model priority lists (comma-separated)
     GEMINI_MODEL_PRIORITY: str = (
-        "gemini-3.8-flash,"
         "gemini-3.5-flash,"
         "gemini-3.5-flash-lite,"
+        "gemini-3.8-flash,"
         "gemini-flash-latest,"
         "gemini-3.1-flash-lite"
     )
@@ -170,7 +230,9 @@ class Settings(BaseSettings):
     OPENAI_MODEL_PRIORITY: str = "gpt-4o-mini,gpt-4o,gpt-3.5-turbo"
     XKIRO_API_KEY: Optional[str] = None
     XKIRO_API_BASE_URL: str = "https://api.xkiro.com/v1"
-    XKIRO_MODEL_PRIORITY: str = "xkiro-chat,xkiro-fast"
+    # xKiro requires catalog model IDs in vendor/model form. These defaults
+    # were verified against its public model catalog on 2026-11-27.
+    XKIRO_MODEL_PRIORITY: str = "openai/gpt-6.1-sol,openai/gpt-6.2-sol"
 
     # Failover / reliability
     AI_MAX_RETRIES: int = 3
@@ -202,19 +264,183 @@ class Settings(BaseSettings):
 
     @property
     def sync_database_url(self) -> str:
-        """Returns synchronous database URL for Alembic or psycopg2 (uses admin role)."""
+        """Return the sync URL, using the validated app role in production."""
+        if self.ENVIRONMENT.strip().lower() in {"production", "prod"}:
+            return self.app_role_sync_database_url
         if self.DATABASE_URL_SYNC:
             return self.DATABASE_URL_SYNC
         return self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
 
     @property
     def app_role_sync_database_url(self) -> str:
-        """Returns synchronous version of the app-role URL (for diagnostics only)."""
+        """Return the synchronous version of the application-role URL."""
         return self.DATABASE_APP_ROLE_URL.replace("postgresql+asyncpg://", "postgresql://")
 
     @model_validator(mode="after")
+    def validate_production_supabase_targets(self):
+        if self.ENVIRONMENT.strip().lower() not in {"production", "prod"}:
+            return self
+
+        try:
+            database_url = urlsplit(self.DATABASE_APP_ROLE_URL)
+            database_host = (database_url.hostname or "").lower()
+            database_username = database_url.username or ""
+            storage_url = urlsplit(self.SUPABASE_URL)
+            storage_host = (storage_url.hostname or "").lower()
+        except ValueError as exc:
+            raise ValueError("Production persistence URLs must be valid.") from exc
+
+        storage_project = (
+            storage_host[: -len(".supabase.co")]
+            if storage_host.endswith(".supabase.co")
+            else ""
+        )
+        if database_host.startswith("db.") and database_host.endswith(".supabase.co"):
+            database_project = database_host[3 : -len(".supabase.co")]
+        elif (
+            database_host.endswith(".pooler.supabase.com")
+            and database_host != "pooler.supabase.com"
+            and database_username.startswith("college_app_user.")
+        ):
+            database_project = database_username[len("college_app_user.") :]
+        else:
+            database_project = ""
+
+        valid_database = (
+            database_url.scheme in {"postgresql", "postgresql+asyncpg"}
+            and bool(database_project)
+            and (
+                database_username == "college_app_user"
+                or database_username.startswith("college_app_user.")
+            )
+            and bool(database_url.password)
+        )
+        if not valid_database:
+            raise ValueError(
+                "Production DATABASE_APP_ROLE_URL must target hosted Supabase PostgreSQL "
+                "using the college_app_user role."
+            )
+
+        if (
+            storage_url.scheme != "https"
+            or not storage_host.endswith(".supabase.co")
+            or storage_host == "supabase.co"
+            or storage_host.startswith("placeholder")
+            or not self.SUPABASE_SERVICE_ROLE_KEY.strip()
+            or self.SUPABASE_SERVICE_ROLE_KEY.lower().startswith("placeholder")
+            or not self.SUPABASE_STORAGE_BUCKET_DOCS.strip()
+        ):
+            raise ValueError(
+                "Production Supabase Storage URL, service role key, and bucket must be configured."
+            )
+
+        if database_project != storage_project:
+            raise ValueError(
+                "Production PostgreSQL and Storage must target the same Supabase project."
+            )
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_production_runtime_requirements(self):
+        if self.ENVIRONMENT.strip().lower() not in {"production", "prod"}:
+            return self
+
+        if (
+            len(self.JWT_SECRET_KEY.strip()) < 64
+            or self.JWT_SECRET_KEY
+            == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ):
+            raise ValueError(
+                "Production JWT_SECRET_KEY must be configured with at least 64 non-default characters."
+            )
+
+        rls_secret = (
+            self.RLS_CONTEXT_SECRET.get_secret_value()
+            if self.RLS_CONTEXT_SECRET
+            else ""
+        )
+        try:
+            decoded_rls_secret = bytes.fromhex(rls_secret)
+        except ValueError as exc:
+            raise ValueError(
+                "Production RLS_CONTEXT_SECRET must be 64 hexadecimal characters."
+            ) from exc
+        if len(decoded_rls_secret) != 32:
+            raise ValueError(
+                "Production RLS_CONTEXT_SECRET must encode exactly 32 random bytes."
+            )
+
+        frontend_origins = [origin.strip().rstrip("/") for origin in self.BACKEND_CORS_ORIGINS]
+        if len(frontend_origins) != 2 or len(set(frontend_origins)) != 2:
+            raise ValueError(
+                "Production BACKEND_CORS_ORIGINS must contain exactly the two frontend origins."
+            )
+        for origin in frontend_origins:
+            parsed_origin = urlsplit(origin)
+            if (
+                parsed_origin.scheme != "https"
+                or not parsed_origin.hostname
+                or parsed_origin.username
+                or parsed_origin.password
+                or parsed_origin.path
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or "*" in origin
+            ):
+                raise ValueError(
+                    "Production BACKEND_CORS_ORIGINS must contain only exact HTTPS origins."
+                )
+        self.BACKEND_CORS_ORIGINS = frontend_origins
+        frontend_urls = {self.ADMIN_FRONTEND_URL, self.USER_FRONTEND_URL}
+        if len(frontend_urls) != 2 or frontend_urls != set(frontend_origins):
+            raise ValueError(
+                "Production ADMIN_FRONTEND_URL and USER_FRONTEND_URL must exactly match the two CORS frontend origins."
+            )
+
+        for variable_name, redis_url in (
+            ("REDIS_URL", self.REDIS_URL),
+            ("CELERY_BROKER_URL", self.CELERY_BROKER_URL),
+        ):
+            try:
+                parsed_redis_url = urlsplit(redis_url)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Production {variable_name} must be a valid TLS-protected Redis URL."
+                ) from exc
+            hostname = (parsed_redis_url.hostname or "").lower()
+            if (
+                parsed_redis_url.scheme != "rediss"
+                or not hostname
+                or hostname in {"localhost", "127.0.0.1", "::1"}
+                or not parsed_redis_url.password
+            ):
+                raise ValueError(
+                    f"Production {variable_name} must use an authenticated rediss:// endpoint."
+                )
+
+        provider_keys = (
+            self.GEMINI_API_KEY,
+            self.OPENAI_API_KEY or "",
+            self.XKIRO_API_KEY or "",
+            self.SECONDARY_AI_API_KEY or "",
+        )
+        if self.AI_PROVIDER_CALLS_ENABLED and not any(
+            key.strip() and not key.strip().lower().startswith("placeholder")
+            for key in provider_keys
+        ):
+            raise ValueError(
+                "Production AI_PROVIDER_CALLS_ENABLED requires at least one configured provider key."
+            )
+
+        return self
+
+    @model_validator(mode="after")
     def validate_isolated_test_database_targets(self):
-        if self.ENVIRONMENT.strip().lower() != "test":
+        environment = self.ENVIRONMENT.strip().lower()
+        if not self.AI_PROVIDER_CALLS_ENABLED and environment != "test":
+            raise ValueError("AI provider calls may be disabled only in the isolated test environment.")
+        if environment != "test":
             return self
 
         def parse_test_url(value: Optional[str]):

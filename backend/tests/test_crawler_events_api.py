@@ -69,6 +69,12 @@ def _make_fake_college(college_id: uuid.UUID = AIT_COLLEGE_ID) -> MagicMock:
     return college
 
 
+def _make_tenant_context(college):
+    from app.api.v1.college_admin import CollegeTenantContext
+
+    return CollegeTenantContext(college, AsyncMock(), MagicMock())
+
+
 # ===========================================================================
 # 1. Successful response — correct shape, no SQLAlchemy internals in output
 # ===========================================================================
@@ -126,8 +132,7 @@ async def test_get_crawl_events_empty_list_for_valid_job():
     with patch("app.api.v1.college_admin.CollegeAdminRepository", return_value=mock_repo):
         response = await get_crawl_events(
             job_id=JOB_ID,
-            college=fake_college,
-            session=AsyncMock(),
+            ctx=_make_tenant_context(fake_college),
         )
 
     assert response.success is True
@@ -157,8 +162,7 @@ async def test_get_crawl_events_metadata_field_serialized_correctly():
     with patch("app.api.v1.college_admin.CollegeAdminRepository", return_value=mock_repo):
         response = await get_crawl_events(
             job_id=JOB_ID,
-            college=fake_college,
-            session=AsyncMock(),
+            ctx=_make_tenant_context(fake_college),
         )
 
     assert response.success is True
@@ -196,8 +200,7 @@ async def test_get_crawl_events_multiple_events_all_serialize_correctly():
     with patch("app.api.v1.college_admin.CollegeAdminRepository", return_value=mock_repo):
         response = await get_crawl_events(
             job_id=JOB_ID,
-            college=fake_college,
-            session=AsyncMock(),
+            ctx=_make_tenant_context(fake_college),
         )
 
     assert response.success is True
@@ -227,8 +230,7 @@ async def test_get_crawl_events_invalid_job_id_returns_404():
         with pytest.raises(HTTPException) as exc_info:
             await get_crawl_events(
                 job_id=uuid.uuid4(),  # random unknown ID
-                college=fake_college,
-                session=AsyncMock(),
+                ctx=_make_tenant_context(fake_college),
             )
 
     assert exc_info.value.status_code == 404
@@ -258,8 +260,7 @@ async def test_get_crawl_events_cross_tenant_access_blocked():
         with pytest.raises(HTTPException) as exc_info:
             await get_crawl_events(
                 job_id=JOB_ID,
-                college=college_a,
-                session=AsyncMock(),
+                ctx=_make_tenant_context(college_a),
             )
 
     # 404 is the correct response: cross-tenant data must be invisible, not 403-labelled

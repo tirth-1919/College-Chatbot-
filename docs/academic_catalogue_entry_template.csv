@@ -1,0 +1,3 @@
+college_key,college_name,course_name,course_code,course_abbreviation,course_category,branch_name,program_level,duration,total_semesters,eligibility,admission_information,syllabus_information,course_source_document,course_source_page,course_verification_status,semester_number,fee_type,student_category,component_name,fee_amount,currency,academic_year,effective_from,effective_until,fee_source_document,fee_source_page,fee_verification_status
+AIT,Ahmedabad Institute of Technology,,,,,,,,,,,,,,PENDING,,,,,,,,,,,PENDING
+RCTI,RCTI Isolated Test Tenant,,,,,,,,,,,,,,PENDING,,,,,,,,,,,PENDING

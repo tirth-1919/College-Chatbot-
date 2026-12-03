@@ -64,6 +64,7 @@ export function useVoice() {
         en: "en-US",
         hi: "hi-IN",
         gu: "gu-IN",
+        hinglish: "hi-IN",
       };
       recognitionRef.current.lang = langCodes[lang] || "en-US";
       recognitionRef.current.start();
@@ -94,6 +95,7 @@ export function useVoice() {
       en: "en-US",
       hi: "hi-IN",
       gu: "gu-IN",
+      hinglish: "hi-IN",
     };
     utterance.lang = langCodes[lang] || "en-US";
     utterance.rate = 1.0;

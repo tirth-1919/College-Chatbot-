@@ -6,7 +6,7 @@ Entities for managing student chat sessions and conversational message logs.
 import uuid
 from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID, ENUM as PG_ENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, UUIDPrimaryKeyMixin, TimestampMixin, utc_now
@@ -36,6 +36,10 @@ class ChatSession(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     visitor_token_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     session_title: Mapped[str] = mapped_column(String(255), default="New Conversation", nullable=False)
+    session_title_customized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    conversation_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    summary_message_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -88,5 +92,41 @@ class ChatMessage(Base, UUIDPrimaryKeyMixin):
     session: Mapped["ChatSession"] = relationship("ChatSession", back_populates="messages")
     feedbacks: Mapped[List["Feedback"]] = relationship(
         "Feedback", back_populates="message", cascade="all, delete-orphan"
+    )
+
+
+class SavedChatAnswer(Base, UUIDPrimaryKeyMixin):
+    """A student's saved assistant answer, scoped to one college tenant."""
+
+    __tablename__ = "saved_chat_answers"
+    __table_args__ = (
+        UniqueConstraint("user_id", "message_id", name="uq_saved_chat_answer_user_message"),
+        Index(
+            "ix_saved_chat_answers_user_college_created",
+            "user_id",
+            "college_id",
+            "created_at",
+        ),
+    )
+
+    college_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("colleges.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("chat_messages.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
     )
 

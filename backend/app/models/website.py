@@ -28,8 +28,8 @@ class WebsiteSource(Base, UUIDPrimaryKeyMixin):
     )
     base_url: Mapped[str] = mapped_column(Text, nullable=False)
     allowed_subdomains: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    max_depth: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
-    max_pages: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
+    max_depth: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    max_pages: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
     crawl_frequency: Mapped[str] = mapped_column(String(50), default="WEEKLY", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_crawled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -61,6 +61,9 @@ class CrawlJob(Base, UUIDPrimaryKeyMixin):
         ForeignKey("colleges.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    initiated_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     status: Mapped[str] = mapped_column(
         PG_ENUM(
@@ -146,6 +149,7 @@ class WebsitePage(Base, UUIDPrimaryKeyMixin):
     cleaned_text: Mapped[str] = mapped_column(Text, nullable=False)
     content_length: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     http_status: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    is_stale: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     # Relationships

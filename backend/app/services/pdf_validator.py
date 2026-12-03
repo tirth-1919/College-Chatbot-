@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, Tuple
 
 PDF_MAGIC_BYTES = b"%PDF-"
 MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 Megabytes
-MAX_PAGE_COUNT = 200                    # Maximum pages allowed per document
+MAX_PAGE_COUNT = 500                    # Maximum pages allowed per document
 ALLOWED_MIME_TYPES = {"application/pdf", "application/x-pdf"}
 
 

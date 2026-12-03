@@ -41,6 +41,7 @@ export default function RegistrationsQueuePage() {
   const [requestInfoPrompt, setRequestInfoPrompt] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
 
   const fetchRegistrations = async () => {
     setIsLoading(true);
@@ -89,6 +90,24 @@ export default function RegistrationsQueuePage() {
     }
   };
 
+  const handleApproveAll = async () => {
+    const pending = registrations.filter(
+      r => r.status === "PENDING" || r.status === "UNDER_REVIEW" || r.status === "ADDITIONAL_INFORMATION_REQUIRED"
+    );
+    if (!pending.length) return;
+    setIsApprovingAll(true);
+    try {
+      for (const item of pending) {
+        await superAdminService.approveRegistration(item.id, "Approved via bulk review");
+      }
+      fetchRegistrations();
+    } catch (err) {
+      console.error("Failed to approve all registrations:", err);
+    } finally {
+      setIsApprovingAll(false);
+    }
+  };
+
   const filteredRegistrations = registrations.filter((item) => {
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
@@ -113,14 +132,27 @@ export default function RegistrationsQueuePage() {
           </p>
         </div>
 
-        <button
-          onClick={fetchRegistrations}
-          className="self-start sm:self-auto p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition flex items-center gap-1.5 text-xs"
-          title="Refresh queue"
-        >
-          <RefreshCw className="h-4 w-4" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={fetchRegistrations}
+            className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition flex items-center gap-1.5 text-xs"
+            title="Refresh queue"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin text-[#6366F1]" : ""}`} />
+            <span>Refresh</span>
+          </button>
+          {registrations.some(r => r.status === "PENDING" || r.status === "UNDER_REVIEW" || r.status === "ADDITIONAL_INFORMATION_REQUIRED") && (
+            <button
+              onClick={handleApproveAll}
+              disabled={isApprovingAll}
+              className="px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition flex items-center gap-1.5 shadow-md shadow-[#10B981]/20 disabled:opacity-50"
+              title="Approve all pending registrations"
+            >
+              <CheckCircle className={`h-4 w-4 ${isApprovingAll ? "animate-spin" : ""}`} />
+              <span>{isApprovingAll ? "Approving All..." : "Approve All"}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter Tabs & Search */}

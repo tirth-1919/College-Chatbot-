@@ -119,86 +119,71 @@ class CollegeAdminRepository:
     # 2. Dashboard Aggregations
     # ==========================================================================
     async def get_dashboard_stats(self, college_id: uuid.UUID) -> Dict[str, Any]:
-        """Aggregates all 10 college-scoped dashboard metrics."""
-        # Total website sources
-        res_sources = await self.session.execute(
-            select(func.count(WebsiteSource.id)).where(WebsiteSource.college_id == college_id)
-        )
-        total_website_sources = res_sources.scalar() or 0
-
-        # Total crawled pages
-        res_pages = await self.session.execute(
-            select(func.count(WebsitePage.id)).where(WebsitePage.college_id == college_id)
-        )
-        total_crawled_pages = res_pages.scalar() or 0
-
-        # Total uploaded documents
-        res_docs = await self.session.execute(
-            select(func.count(Document.id)).where(Document.college_id == college_id)
-        )
-        total_documents = res_docs.scalar() or 0
-
-        # Pending review chunks
-        res_pending = await self.session.execute(
+        """Aggregates college-scoped dashboard metrics in a single optimized query."""
+        stmt = select(
+            select(func.count(WebsiteSource.id)).where(WebsiteSource.college_id == college_id).scalar_subquery().label("total_website_sources"),
+            select(func.count(WebsitePage.id)).where(WebsitePage.college_id == college_id).scalar_subquery().label("total_crawled_pages"),
+            select(func.count(WebsitePage.id)).where(
+                WebsitePage.college_id == college_id,
+                WebsitePage.is_stale.is_(True),
+            ).scalar_subquery().label("stale_pages_count"),
+            select(func.max(WebsiteSource.last_crawled_at)).where(
+                WebsiteSource.college_id == college_id,
+            ).scalar_subquery().label("last_website_verification_at"),
+            select(func.count(Document.id)).where(Document.college_id == college_id).scalar_subquery().label("total_documents"),
             select(func.count(KnowledgeChunk.id)).where(
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status == "PENDING_REVIEW",
-            )
-        )
-        pending_reviews = res_pending.scalar() or 0
-
-        # Published chunks
-        res_published = await self.session.execute(
+            ).scalar_subquery().label("pending_reviews"),
             select(func.count(KnowledgeChunk.id)).where(
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status.in_(["PUBLISHED", "APPROVED"]),
-            )
-        )
-        published_chunks = res_published.scalar() or 0
-
-        # Total chatbot questions for this college
-        res_chat = await self.session.execute(
-            select(func.count(ChatMessage.id))
-            .join(ChatSession, ChatMessage.session_id == ChatSession.id)
-            .where(ChatSession.college_id == college_id, ChatMessage.sender_role == "USER")
-        )
-        total_queries = res_chat.scalar() or 0
-
-        # Recent crawl jobs count
-        res_crawls = await self.session.execute(
-            select(func.count(CrawlJob.id)).where(CrawlJob.college_id == college_id)
-        )
-        recent_crawls_count = res_crawls.scalar() or 0
-
-        # Recent documents count
-        recent_documents_count = total_documents
-
-        # Average satisfaction rating
-        res_rating = await self.session.execute(
-            select(func.avg(Feedback.rating)).where(Feedback.college_id == college_id)
-        )
-        avg_rating = res_rating.scalar() or 4.8
-
-        # Open tickets count
-        res_tickets = await self.session.execute(
+            ).scalar_subquery().label("published_chunks"),
+            select(func.count(ChatMessage.id)).join(ChatSession, ChatMessage.session_id == ChatSession.id).where(
+                ChatSession.college_id == college_id,
+                ChatMessage.sender_role == "USER",
+            ).scalar_subquery().label("total_queries"),
+            select(func.count(CrawlJob.id)).where(CrawlJob.college_id == college_id).scalar_subquery().label("recent_crawls_count"),
+            select(func.coalesce(func.avg(Feedback.rating), 4.8)).where(Feedback.college_id == college_id).scalar_subquery().label("avg_rating"),
             select(func.count(SupportTicket.id)).where(
                 SupportTicket.college_id == college_id,
                 SupportTicket.status.in_(["OPEN", "IN_PROGRESS"]),
-            )
+            ).scalar_subquery().label("open_tickets_count"),
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "STALE",
+            ).scalar_subquery().label("stale_knowledge_chunks_count"),
         )
-        open_tickets_count = res_tickets.scalar() or 0
+        res = await self.session.execute(stmt)
+        row = res.fetchone()
+
+        total_website_sources = (row[0] if row else 0) or 0
+        total_crawled_pages = (row[1] if row else 0) or 0
+        stale_pages_count = (row[2] if row else 0) or 0
+        last_website_verification_at = row[3] if row else None
+        total_documents = (row[4] if row else 0) or 0
+        pending_reviews = (row[5] if row else 0) or 0
+        published_chunks = (row[6] if row else 0) or 0
+        total_queries = (row[7] if row else 0) or 0
+        recent_crawls_count = (row[8] if row else 0) or 0
+        avg_rating = round(float((row[9] if row else 4.8) or 4.8), 1)
+        open_tickets_count = (row[10] if row else 0) or 0
+        stale_knowledge_chunks_count = (row[11] if row else 0) or 0
 
         return {
             "total_website_sources": total_website_sources,
             "total_crawled_pages": total_crawled_pages,
+            "stale_pages_count": stale_pages_count,
+            "last_website_verification_at": last_website_verification_at,
             "total_documents": total_documents,
             "pending_reviews": pending_reviews,
             "published_chunks": published_chunks,
             "total_queries": total_queries,
             "recent_crawls_count": recent_crawls_count,
-            "recent_documents_count": recent_documents_count,
-            "satisfaction_score": round(float(avg_rating), 1),
+            "recent_documents_count": total_documents,
+            "satisfaction_score": avg_rating,
             "open_tickets_count": open_tickets_count,
+            "stale_knowledge_chunks_count": stale_knowledge_chunks_count,
         }
 
     # ==========================================================================
@@ -270,11 +255,12 @@ class CollegeAdminRepository:
         )
         return res.scalar_one_or_none()
 
-    async def create_crawl_job(self, college_id: uuid.UUID, source_id: uuid.UUID) -> CrawlJob:
+    async def create_crawl_job(self, college_id: uuid.UUID, source_id: uuid.UUID, initiated_by_user_id: Optional[uuid.UUID] = None) -> CrawlJob:
         """Dispatches a new crawl job for execution."""
         job = CrawlJob(
             id=uuid.uuid4(),
             college_id=college_id,
+            initiated_by_user_id=initiated_by_user_id,
             source_id=source_id,
             status="PENDING",
             pages_discovered=0,
@@ -483,6 +469,30 @@ class CollegeAdminRepository:
         await self.session.flush()
         return chunk
 
+    async def approve_all_pending_knowledge_chunks(
+        self, college_id: uuid.UUID, reviewer_id: uuid.UUID
+    ) -> int:
+        """Approve every pending chunk for a college without publishing it."""
+        result = await self.session.execute(
+            select(KnowledgeChunk).where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "PENDING_REVIEW",
+            )
+        )
+        chunks = list(result.scalars().all())
+        for chunk in chunks:
+            chunk.status = "APPROVED"
+            chunk.is_active = False
+            self.session.add(KnowledgeReview(
+                id=uuid.uuid4(),
+                chunk_id=chunk.id,
+                reviewed_by_user_id=reviewer_id,
+                review_action="APPROVED",
+                notes="Bulk approved by college administrator; publication remains separate",
+            ))
+        await self.session.flush()
+        return len(chunks)
+
     async def update_knowledge_chunk_text(
         self, college_id: uuid.UUID, chunk_id: uuid.UUID, new_text: str
     ) -> Optional[KnowledgeChunk]:
@@ -500,6 +510,10 @@ class CollegeAdminRepository:
         """Publishes an approved chunk to live student vector retrieval."""
         chunk = await self.get_knowledge_chunk(college_id, chunk_id)
         if not chunk:
+            return None
+        # Publication is a distinct lifecycle step after human approval. Refuse
+        # pending/rejected and unembedded content so it cannot enter live RAG.
+        if chunk.status != "APPROVED" or chunk.embedding is None:
             return None
         chunk.status = "PUBLISHED"
         chunk.is_active = True
@@ -536,49 +550,22 @@ class CollegeAdminRepository:
         await self.session.flush()
         return chunk
 
-    async def approve_and_publish_all_pending(
+    async def publish_approved_chunks(
         self,
         college_id: uuid.UUID,
         reviewer_id: Optional[uuid.UUID] = None,
         source_type: Optional[str] = None,
     ) -> Dict[str, int]:
-        """Bulk approve + publish all PENDING_REVIEW (and optionally APPROVED) chunks in one pass.
-
-        Returns counts of approved and published chunks.
-        """
-        # Step 1: fetch all PENDING_REVIEW chunks (not yet approved)
-        pending_query = select(KnowledgeChunk).where(
-            KnowledgeChunk.college_id == college_id,
-            KnowledgeChunk.status == "PENDING_REVIEW",
-        )
-        if source_type:
-            pending_query = pending_query.where(KnowledgeChunk.source_type == source_type)
-        pending_res = await self.session.execute(pending_query)
-        pending_chunks = list(pending_res.scalars().all())
-
-        approved_count = 0
-        for chunk in pending_chunks:
-            chunk.status = "APPROVED"
-            chunk.is_active = False
-            review = KnowledgeReview(
-                id=uuid.uuid4(),
-                chunk_id=chunk.id,
-                reviewed_by_user_id=reviewer_id,
-                review_action="APPROVED",
-                notes="Bulk auto-approved via admin publish-all",
-            )
-            self.session.add(review)
-            approved_count += 1
-
-        # Step 2: fetch all APPROVED chunks (includes just-approved ones above)
+        """Bulk publish approved, embedded chunks without bypassing review."""
         approved_query = select(KnowledgeChunk).where(
             KnowledgeChunk.college_id == college_id,
             KnowledgeChunk.status == "APPROVED",
-            KnowledgeChunk.is_active == False,
+            KnowledgeChunk.is_active.is_(False),
+            KnowledgeChunk.embedding.is_not(None),
+            ~KnowledgeChunk.chunk_metadata.has_key("review_question_id"),
         )
         if source_type:
             approved_query = approved_query.where(KnowledgeChunk.source_type == source_type)
-        await self.session.flush()  # Flush pending state before the second query
         approved_res = await self.session.execute(approved_query)
         approved_chunks = list(approved_res.scalars().all())
 
@@ -591,13 +578,13 @@ class CollegeAdminRepository:
                 chunk_id=chunk.id,
                 reviewed_by_user_id=reviewer_id,
                 review_action="PUBLISH",
-                notes="Bulk published via admin publish-all",
+                notes="Bulk published previously approved chunk",
             )
             self.session.add(review)
             published_count += 1
 
         await self.session.flush()
-        return {"approved_count": approved_count, "published_count": published_count}
+        return {"published_count": published_count}
 
     async def publish_all_approved(
         self,
@@ -608,7 +595,9 @@ class CollegeAdminRepository:
         query = select(KnowledgeChunk).where(
             KnowledgeChunk.college_id == college_id,
             KnowledgeChunk.status == "APPROVED",
-            KnowledgeChunk.is_active == False,
+            KnowledgeChunk.is_active.is_(False),
+            KnowledgeChunk.embedding.is_not(None),
+            ~KnowledgeChunk.chunk_metadata.has_key("review_question_id"),
         )
         res = await self.session.execute(query)
         chunks = list(res.scalars().all())
@@ -793,4 +782,93 @@ class CollegeAdminRepository:
             .limit(limit)
         )
         return list(res.scalars().all())
+
+    async def list_negative_feedback(
+        self,
+        college_id: uuid.UUID,
+        review_status: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[tuple[Feedback, Optional[str]]]:
+        """Lists negative feedback whose answered message belongs to this college."""
+        query = (
+            select(Feedback)
+            .join(ChatMessage, ChatMessage.id == Feedback.message_id)
+            .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+            .options(selectinload(Feedback.message), selectinload(Feedback.user))
+            .where(
+                Feedback.college_id == college_id,
+                ChatSession.college_id == college_id,
+                func.lower(ChatMessage.sender_role) == "assistant",
+                Feedback.rating < 0,
+            )
+            .order_by(desc(Feedback.created_at))
+            .limit(limit)
+            .offset(offset)
+        )
+        if review_status:
+            query = query.where(Feedback.review_status == review_status)
+
+        result = await self.session.execute(query)
+        feedback_items = list(result.scalars().all())
+        items: List[tuple[Feedback, Optional[str]]] = []
+        for feedback in feedback_items:
+            answer = feedback.message
+            question_result = await self.session.execute(
+                select(ChatMessage.message_text)
+                .where(
+                    ChatMessage.session_id == answer.session_id,
+                    func.lower(ChatMessage.sender_role) == "user",
+                    ChatMessage.created_at <= answer.created_at,
+                )
+                .order_by(desc(ChatMessage.created_at))
+                .limit(1)
+            )
+            items.append((feedback, question_result.scalar_one_or_none()))
+        return items
+
+    async def update_negative_feedback_review(
+        self,
+        college_id: uuid.UUID,
+        feedback_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        review_status: str,
+        review_notes: Optional[str] = None,
+    ) -> Optional[Feedback]:
+        """Updates one tenant-scoped negative-feedback review and records its transition."""
+        result = await self.session.execute(
+            select(Feedback).where(
+                Feedback.id == feedback_id,
+                Feedback.college_id == college_id,
+                Feedback.rating < 0,
+            )
+        )
+        feedback = result.scalar_one_or_none()
+        if feedback is None:
+            return None
+
+        previous_status = feedback.review_status
+        feedback.review_status = review_status
+        feedback.reviewed_by_user_id = actor_id
+        feedback.reviewed_at = datetime.now(timezone.utc)
+        if review_notes is not None:
+            feedback.review_notes = review_notes.strip() or None
+
+        self.session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                college_id=college_id,
+                actor_user_id=actor_id,
+                action_type="FEEDBACK_REVIEW_STATUS_UPDATED",
+                target_entity="feedback",
+                target_id=feedback.id,
+                payload_diff={
+                    "previous_status": previous_status,
+                    "new_status": review_status,
+                },
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        await self.session.flush()
+        return feedback
 

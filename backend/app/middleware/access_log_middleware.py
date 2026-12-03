@@ -118,8 +118,6 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         method    = request.method
-        query     = f"?{request.url.query}" if request.url.query else ""
-        full_path = path + query
         ip        = _client_ip(request)
 
         t0       = time.perf_counter()
@@ -148,7 +146,7 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             f"{_DIM}[BACKEND]{_R} "
             f"{_DIM}{now}{_R}  "
             f"{mc}{_B}{method:<7}{_R}  "
-            f"{full_path:<55}  "
+            f"{path:<55}  "
             f"{sc}{_B}{code}{_R}{label_str}  "
             f"{ms_color}{ms:>7.1f} ms{_R}  "
             f"{_DIM}{ip}{_R}"

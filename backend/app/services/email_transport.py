@@ -5,16 +5,30 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 from typing import Optional, Protocol
+from dataclasses import dataclass
 
 
 class EmailDeliveryError(Exception):
     """Raised when an email transport cannot confirm message acceptance."""
 
 
+@dataclass(frozen=True)
+class EmailAttachment:
+    filename: str
+    content_type: str
+    content: bytes
+
+
 class EmailTransport(Protocol):
     """Transport contract: return only after the provider accepts the message."""
 
-    async def send_email(self, recipient_email: str, subject: str, content: str) -> None:
+    async def send_email(
+        self,
+        recipient_email: str,
+        subject: str,
+        content: str,
+        attachments: Optional[list[EmailAttachment]] = None,
+    ) -> None:
         """Sends one message or raises EmailDeliveryError."""
 
 
@@ -40,7 +54,13 @@ class SMTPEmailTransport:
         self.starttls = starttls
         self.timeout = timeout
 
-    async def send_email(self, recipient_email: str, subject: str, content: str) -> None:
+    async def send_email(
+        self,
+        recipient_email: str,
+        subject: str,
+        content: str,
+        attachments: Optional[list[EmailAttachment]] = None,
+    ) -> None:
         try:
             await asyncio.wait_for(
                 asyncio.to_thread(
@@ -48,18 +68,33 @@ class SMTPEmailTransport:
                     recipient_email,
                     subject,
                     content,
+                    attachments or [],
                 ),
                 timeout=self.timeout,
             )
         except (OSError, smtplib.SMTPException, TimeoutError) as exc:
             raise EmailDeliveryError("SMTP transport failed to accept the message.") from exc
 
-    def _send_sync(self, recipient_email: str, subject: str, content: str) -> None:
+    def _send_sync(
+        self,
+        recipient_email: str,
+        subject: str,
+        content: str,
+        attachments: list[EmailAttachment],
+    ) -> None:
         message = EmailMessage()
         message["From"] = self.from_email
         message["To"] = recipient_email
         message["Subject"] = subject
         message.set_content(content)
+        for attachment in attachments:
+            maintype, subtype = attachment.content_type.split("/", maxsplit=1)
+            message.add_attachment(
+                attachment.content,
+                maintype=maintype,
+                subtype=subtype,
+                filename=attachment.filename,
+            )
 
         with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as client:
             client.ehlo()

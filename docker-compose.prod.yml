@@ -9,9 +9,7 @@ services:
     image: redis:7-alpine
     container_name: college_chatbot_prod_redis
     restart: always
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-changethisinproduction}
-    volumes:
-      - redis_prod_data:/data
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${REDIS_PASSWORD:-changethisinproduction}"]
     networks:
       - data-net
     deploy:
@@ -73,7 +71,7 @@ services:
       dockerfile: Dockerfile
     container_name: college_chatbot_prod_worker
     restart: always
-    command: celery -A app.workers.celery_app.celery worker --loglevel=info -c 4 --without-gossip --without-mingle
+    command: celery -A app.tasks.celery_app.celery_app worker --loglevel=info -c 4 --without-gossip --without-mingle
     env_file:
       - ./backend/.env
     environment:
@@ -107,7 +105,7 @@ services:
       dockerfile: Dockerfile
     container_name: college_chatbot_prod_beat
     restart: always
-    command: celery -A app.workers.celery_app.celery beat --loglevel=info
+    command: celery -A app.tasks.celery_app.celery_app beat --loglevel=info --schedule=/app/celerybeat/celerybeat-schedule
     env_file:
       - ./backend/.env
     environment:
@@ -118,13 +116,20 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      backend:
+        condition: service_started
     networks:
+      - backend-net
       - data-net
+    volumes:
+      - celerybeat_prod_data:/app/celerybeat
     deploy:
       resources:
         limits:
           cpus: "0.5"
           memory: 256M
+    healthcheck:
+      disable: true
 
   # Next.js User-Facing Student Portal
   user-frontend:
@@ -194,5 +199,5 @@ networks:
     internal: true # Redis is kept strictly on internal network, isolated from public interface
 
 volumes:
-  redis_prod_data:
+  celerybeat_prod_data:
 

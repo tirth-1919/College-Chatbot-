@@ -5,14 +5,18 @@
   "description": "Multi-tenant AI FAQ College Chat Bot SaaS platform with RAG, website crawling, and human-in-the-loop verification.",
   "scripts": {
     "dev": "node scripts/start-dev.js --open",
-    "start": "node scripts/start-dev.js --open",
+    "dev:no-docker": "node scripts/start-dev.js --open",
+    "dev:docker": "node scripts/start-dev-with-redis.js --open",
+    "start": "node scripts/start-dev.js",
     "dev:all": "node scripts/start-dev.js --open",
     "dev:autologin": "node scripts/start-dev.js --open",
     "dev:no-open": "node scripts/start-dev.js",
     "dev:backend": "node scripts/start-dev.js --target=backend",
+    "dev:worker": "node scripts/start-dev.js --target=worker",
     "dev:user": "node scripts/start-dev.js --target=user --open",
     "dev:admin": "node scripts/start-dev.js --target=admin --open",
-    "install:all": "node scripts/install-all.js"
+    "install:all": "node scripts/install-all.js",
+    "db:seed": "node scripts/seed-database.js"
   },
   "keywords": [
     "ai",

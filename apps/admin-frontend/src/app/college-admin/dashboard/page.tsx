@@ -25,8 +25,9 @@ import {
 } from "lucide-react";
 
 export default function CollegeAdminDashboardPage() {
-  const [data, setData] = useState<CollegeAdminDashboard | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const initialData = typeof window !== "undefined" ? collegeAdminService.getCachedDashboard() : null;
+  const [data, setData] = useState<CollegeAdminDashboard | null>(initialData);
+  const [isLoading, setIsLoading] = useState(!initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const fetchDashboard = async () => {
@@ -67,6 +68,8 @@ export default function CollegeAdminDashboardPage() {
   const stats = data?.stats || {
     total_website_sources: 0,
     total_crawled_pages: 0,
+    stale_pages_count: 0,
+    last_website_verification_at: null,
     total_documents: 0,
     pending_reviews: 0,
     published_chunks: 0,
@@ -75,7 +78,11 @@ export default function CollegeAdminDashboardPage() {
     recent_documents_count: 0,
     satisfaction_score: 4.8,
     open_tickets_count: 0,
+    stale_knowledge_chunks_count: 0,
   };
+  const stalePagesCount = stats.stale_pages_count ?? 0;
+  const staleKnowledgeCount = stats.stale_knowledge_chunks_count ?? 0;
+  const lastWebsiteVerificationAt = stats.last_website_verification_at ?? null;
 
   return (
     <div className="max-w-7xl mx-auto space-y-8">
@@ -151,6 +158,21 @@ export default function CollegeAdminDashboardPage() {
         </div>
       )}
 
+      {staleKnowledgeCount > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3 text-amber-300">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+            <div>
+              <span className="block font-bold">{staleKnowledgeCount} knowledge chunk(s) need source review</span>
+              <span className="text-[#D4D4D8]">These were marked stale after source changes; age or recent retrieval alone does not trigger this alert.</span>
+            </div>
+          </div>
+          <Link href="/college-admin/knowledge" className="shrink-0 rounded-lg bg-amber-500 px-3.5 py-1.5 font-semibold text-black hover:bg-amber-400">
+            Review stale knowledge
+          </Link>
+        </div>
+      )}
+
       {/* Onboarding Wizard Milestone Banner (Phase 6) */}
       <div className="p-4 rounded-xl bg-[#6366F1]/10 border border-[#6366F1]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-3 text-[#818CF8]">
@@ -173,7 +195,7 @@ export default function CollegeAdminDashboardPage() {
         </Link>
       </div>
 
-      {/* 8 Dashboard Metric Cards (4x2 grid) */}
+      {/* Dashboard metric cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <DashboardCard
           title="Website Sources"
@@ -191,6 +213,28 @@ export default function CollegeAdminDashboardPage() {
           icon={<Database className="h-5 w-5" />}
           iconColor="text-[#6366F1] bg-[#6366F1]/10"
           href="/college-admin/crawler"
+        />
+
+        <DashboardCard
+          title="Stale Web Pages"
+          value={stalePagesCount}
+          subtitle="Removed from verified retrieval"
+          trend={stalePagesCount > 0 ? "Review required" : "Up to date"}
+          trendUp={stalePagesCount === 0}
+          icon={<AlertTriangle className="h-5 w-5" />}
+          iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
+          href="/college-admin/crawler"
+        />
+
+        <DashboardCard
+          title="Stale Knowledge"
+          value={staleKnowledgeCount}
+          subtitle="Changed-source chunks awaiting review"
+          trend={staleKnowledgeCount > 0 ? "Review required" : "No stale chunks"}
+          trendUp={staleKnowledgeCount === 0}
+          icon={<AlertTriangle className="h-5 w-5" />}
+          iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
+          href="/college-admin/knowledge"
         />
 
         <DashboardCard
@@ -253,6 +297,12 @@ export default function CollegeAdminDashboardPage() {
           href="/college-admin/analytics"
         />
       </div>
+      <p className="text-[11px] text-[#71717A]">
+        Last official website verification:{" "}
+        {lastWebsiteVerificationAt
+          ? new Date(lastWebsiteVerificationAt).toLocaleString()
+          : "Never"}
+      </p>
 
       {/* Two Column Section: Recent Crawl Executions & Ingested Documents */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

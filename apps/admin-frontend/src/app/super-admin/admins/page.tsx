@@ -92,7 +92,7 @@ export default function CollegeAdminsPage() {
         )
       );
       const failedResult = invitationResults.find((result) => !result.success);
-      if (failedResult) {
+      if (failedResult && initialErrors.length) {
         setDataError(failedResult.error || "Unable to load administrator invitations.");
       }
       setInvitations(

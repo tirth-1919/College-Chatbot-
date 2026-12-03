@@ -19,13 +19,14 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import tenant_session
 from app.models.college import College
 from app.models.website import CrawlEvent, CrawlJob, WebsitePage, WebsiteSource
 from app.models.academic import CollegeGalleryImage
+from app.models.knowledge import KnowledgeChunk
 from app.services.html_extractor import parse_and_clean_html
 from app.services.robots_parser import (
     CRAWLER_USER_AGENT,
@@ -58,6 +59,7 @@ class WebsiteCrawlerService:
         job_id: uuid.UUID,
         college_id: uuid.UUID,
         source_id: uuid.UUID,
+        user_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
         """Main execution loop for a website crawler job.
 
@@ -78,6 +80,9 @@ class WebsiteCrawlerService:
             job = await session.get(CrawlJob, job_id)
             if not job or job.college_id != college_id:
                 return {"success": False, "error": "Job not found"}
+            # Carry the authenticated initiating admin through background work so
+            # RLS can authorize pending gallery inserts without bypassing policy.
+            initiating_user_id = user_id or job.initiated_by_user_id
 
             # Transition to RUNNING.
             # Use flush() instead of commit() so the transaction stays open and
@@ -123,6 +128,7 @@ class WebsiteCrawlerService:
 
         pages_crawled = 0
         pages_failed = 0
+        skipped_disallowed_paths = 0
         changed_page_ids: List[uuid.UUID] = []
 
         # Create HTTPX client with custom crawler headers
@@ -187,6 +193,7 @@ class WebsiteCrawlerService:
 
                 # Check robots.txt permissions
                 if not policy.can_fetch(current_url):
+                    skipped_disallowed_paths += 1
                     async with tenant_session(college_id=college_id) as session:
                         await self._log_event(
                             session, job_id, "INFO",
@@ -258,7 +265,7 @@ class WebsiteCrawlerService:
                         # Static content (possibly empty) is kept — do not abort the page
 
                 # Save or deduplicate page
-                async with tenant_session(college_id=college_id) as session:
+                async with tenant_session(college_id=college_id, user_id=initiating_user_id) as session:
                     for candidate in parsed_content.image_candidates:
                         try:
                             validate_url_security(candidate["url"])
@@ -332,6 +339,13 @@ class WebsiteCrawlerService:
                                 queue.append((link, depth + 1))
 
         # 5. Finalize Job Execution
+        fully_observed = (
+            not queue
+            and pages_failed == 0
+            and skipped_disallowed_paths == 0
+            and pages_crawled == len(visited_urls)
+        )
+        stale_pages_marked = 0
         async with tenant_session(college_id=college_id) as session:
             final_job = await session.get(CrawlJob, job_id)
             if final_job and final_job.status == "RUNNING":
@@ -340,6 +354,15 @@ class WebsiteCrawlerService:
                 final_job.pages_discovered = len(discovered_urls)
                 final_job.pages_crawled = pages_crawled
                 final_job.pages_failed = pages_failed
+
+            # Mark pages stale only when the crawl completed every discovered
+            # in-scope URL. A truncated or partially failed crawl cannot prove a
+            # page disappeared. Stale content remains stored for audit, while
+            # its published knowledge chunks are removed from chatbot retrieval.
+            if fully_observed:
+                stale_pages_marked = await self._mark_pages_not_seen_stale(
+                    session, college_id, source_id, job_id
+                )
 
             # Update website source timestamp
             src = await session.get(WebsiteSource, source_id)
@@ -353,6 +376,8 @@ class WebsiteCrawlerService:
                     "pages_discovered": len(discovered_urls),
                     "pages_crawled": pages_crawled,
                     "pages_failed": pages_failed,
+                    "fully_observed": fully_observed,
+                    "stale_pages_marked": stale_pages_marked,
                 }
             )
             # flush() not commit() — tenant_session auto-commits on __aexit__.
@@ -521,6 +546,7 @@ class WebsiteCrawlerService:
                 existing_page.fetched_at = now
                 existing_page.crawl_job_id = job_id
                 existing_page.http_status = http_status
+                existing_page.is_stale = False
                 await session.flush()
                 return False
 
@@ -530,6 +556,7 @@ class WebsiteCrawlerService:
             existing_page.cleaned_text = parsed.cleaned_text
             existing_page.content_length = parsed.content_length
             existing_page.http_status = http_status
+            existing_page.is_stale = False
             existing_page.crawl_job_id = job_id
             existing_page.fetched_at = now
             await session.flush()
@@ -552,6 +579,41 @@ class WebsiteCrawlerService:
         session.add(new_page)
         await session.flush()
         return True
+
+    async def _mark_pages_not_seen_stale(
+        self,
+        session: AsyncSession,
+        college_id: uuid.UUID,
+        source_id: uuid.UUID,
+        crawl_job_id: uuid.UUID,
+    ) -> int:
+        """Retire pages and evidence absent from a fully observed crawl."""
+        stale_ids = list((await session.execute(
+            select(WebsitePage.id).where(
+                WebsitePage.college_id == college_id,
+                WebsitePage.source_id == source_id,
+                WebsitePage.is_stale.is_(False),
+                or_(WebsitePage.crawl_job_id.is_(None), WebsitePage.crawl_job_id != crawl_job_id),
+            )
+        )).scalars().all())
+        if not stale_ids:
+            return 0
+        await session.execute(
+            update(WebsitePage)
+            .where(WebsitePage.id.in_(stale_ids), WebsitePage.college_id == college_id)
+            .values(is_stale=True)
+        )
+        await session.execute(
+            update(KnowledgeChunk)
+            .where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.source_type == "OFFICIAL_WEBSITE",
+                KnowledgeChunk.source_id.in_(stale_ids),
+                KnowledgeChunk.status.in_(["PENDING_REVIEW", "APPROVED", "PUBLISHED"]),
+            )
+            .values(status="STALE", is_active=False, updated_at=datetime.now(timezone.utc))
+        )
+        return len(stale_ids)
 
     async def _check_job_control_state(self, job_id: uuid.UUID, college_id: uuid.UUID) -> Tuple[bool, str]:
         """Checks if job was paused or cancelled by college admin."""

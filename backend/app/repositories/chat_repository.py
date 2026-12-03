@@ -4,12 +4,15 @@ Encapsulates data access logic for ChatSession, ChatMessage, and Feedback entiti
 """
 
 import uuid
+from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.chat import ChatSession, ChatMessage
+from app.models.chat import ChatSession, ChatMessage, SavedChatAnswer
 from app.models.feedback_support import Feedback
+from app.models.knowledge import KnowledgeChunk, UnansweredQuestionOccurrence
 
 
 class ChatRepository:
@@ -33,8 +36,22 @@ class ChatRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_session_summary(self, session_id: uuid.UUID) -> Optional[ChatSession]:
+        """Fetches session metadata without loading its message history."""
+        result = await self.session.execute(
+            select(ChatSession).where(
+                ChatSession.id == session_id,
+                ChatSession.is_active.is_(True),
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def list_user_sessions(
-        self, user_id: uuid.UUID, college_id: Optional[uuid.UUID] = None, limit: int = 50
+        self,
+        user_id: uuid.UUID,
+        college_id: Optional[uuid.UUID] = None,
+        limit: int = 50,
+        archived_only: bool = False,
     ) -> List[ChatSession]:
         """Lists chat sessions belonging to a specific user."""
         query = (
@@ -43,22 +60,188 @@ class ChatRepository:
             .order_by(ChatSession.updated_at.desc())
             .limit(limit)
         )
+        query = query.where(
+            ChatSession.archived_at.is_not(None)
+            if archived_only
+            else ChatSession.archived_at.is_(None)
+        )
         if college_id:
             query = query.where(ChatSession.college_id == college_id)
 
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
+    async def list_previous_user_questions(
+        self,
+        user_id: uuid.UUID,
+        college_id: uuid.UUID,
+        exclude_session_id: uuid.UUID,
+        limit: int = 2000,
+    ) -> list[tuple[str, uuid.UUID, datetime, str, Optional[datetime]]]:
+        """Return recent user questions from this student's own college history."""
+        result = await self.session.execute(
+            select(
+                ChatMessage.message_text,
+                ChatMessage.session_id,
+                ChatMessage.created_at,
+                ChatSession.session_title,
+                ChatSession.archived_at,
+            )
+            .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+            .where(
+                ChatSession.user_id == user_id,
+                ChatSession.college_id == college_id,
+                ChatSession.is_active.is_(True),
+                ChatSession.id != exclude_session_id,
+                ChatMessage.sender_role == "user",
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(limit)
+        )
+        return list(result.tuples().all())
+
+    async def list_current_knowledge_evidence_ids(
+        self,
+        college_id: uuid.UUID,
+        evidence_ids: set[uuid.UUID],
+    ) -> set[uuid.UUID]:
+        """Return evidence that is still active and published in this college."""
+        if not evidence_ids:
+            return set()
+        result = await self.session.execute(
+            select(KnowledgeChunk.id).where(
+                KnowledgeChunk.id.in_(evidence_ids),
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "PUBLISHED",
+                KnowledgeChunk.is_active.is_(True),
+            )
+        )
+        return set(result.scalars().all())
+
+    async def archive_inactive_sessions_for_college(
+        self,
+        college_id: uuid.UUID,
+        inactive_before: datetime,
+    ) -> int:
+        """Archive inactive sessions while the caller is scoped to one college."""
+        recent_message = (
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.session_id == ChatSession.id,
+                ChatMessage.created_at >= inactive_before,
+            )
+            .exists()
+        )
+        result = await self.session.execute(
+            update(ChatSession)
+            .where(
+                ChatSession.college_id == college_id,
+                ChatSession.is_active.is_(True),
+                ChatSession.archived_at.is_(None),
+                ChatSession.updated_at < inactive_before,
+                ~recent_message,
+            )
+            .values(archived_at=func.now())
+            .returning(ChatSession.id)
+        )
+        return len(result.scalars().all())
+
+    async def archive_expired_anonymous_sessions_for_college(
+        self,
+        college_id: uuid.UUID,
+        inactive_before: datetime,
+    ) -> int:
+        """Archive expired anonymous sessions without deleting their history."""
+        recent_message = (
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.session_id == ChatSession.id,
+                ChatMessage.created_at >= inactive_before,
+            )
+            .exists()
+        )
+        result = await self.session.execute(
+            update(ChatSession)
+            .where(
+                ChatSession.college_id == college_id,
+                ChatSession.user_id.is_(None),
+                ChatSession.is_active.is_(True),
+                ChatSession.archived_at.is_(None),
+                ChatSession.updated_at < inactive_before,
+                ~recent_message,
+            )
+            .values(archived_at=func.now())
+            .returning(ChatSession.id)
+        )
+        return len(result.scalars().all())
+
     async def update_session(self, chat_session: ChatSession) -> ChatSession:
         """Flushes session title or metadata updates."""
         await self.session.flush()
         return chat_session
 
+    async def count_assistant_messages(self, session_id: uuid.UUID) -> int:
+        result = await self.session.execute(
+            select(func.count(ChatMessage.id)).where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.sender_role == "assistant",
+            )
+        )
+        return int(result.scalar_one())
+
+    async def save_conversation_summary(
+        self,
+        session_id: uuid.UUID,
+        message_count: int,
+        summary: str,
+    ) -> bool:
+        result = await self.session.execute(
+            update(ChatSession)
+            .where(
+                ChatSession.id == session_id,
+                ChatSession.summary_message_count < message_count,
+            )
+            .values(
+                conversation_summary=summary,
+                summary_message_count=message_count,
+            )
+            .returning(ChatSession.id)
+        )
+        return result.scalar_one_or_none() is not None
+
     async def create_message(self, message: ChatMessage) -> ChatMessage:
         """Persists a user or assistant message turn."""
         self.session.add(message)
         await self.session.flush()
+        await self.session.execute(
+            update(ChatSession)
+            .where(ChatSession.id == message.session_id)
+            .values(
+                updated_at=func.greatest(ChatSession.updated_at, message.created_at),
+                archived_at=None,
+            )
+        )
         return message
+
+    async def record_unanswered_question(
+        self,
+        *,
+        college_id: uuid.UUID,
+        session_id: uuid.UUID,
+        message_id: uuid.UUID,
+        question_key: str,
+        question_text: str,
+    ) -> UnansweredQuestionOccurrence:
+        occurrence = UnansweredQuestionOccurrence(
+            college_id=college_id,
+            session_id=session_id,
+            message_id=message_id,
+            question_key=question_key,
+            question_text=question_text,
+        )
+        self.session.add(occurrence)
+        await self.session.flush()
+        return occurrence
 
     async def get_message(self, message_id: uuid.UUID) -> Optional[ChatMessage]:
         """Fetches a specific message by UUID."""
@@ -66,6 +249,90 @@ class ChatRepository:
             select(ChatMessage).where(ChatMessage.id == message_id)
         )
         return result.scalar_one_or_none()
+
+    async def list_saved_message_ids(
+        self,
+        user_id: uuid.UUID,
+        college_id: uuid.UUID,
+        session_id: uuid.UUID,
+    ) -> set[uuid.UUID]:
+        result = await self.session.execute(
+            select(SavedChatAnswer.message_id)
+            .join(ChatMessage, ChatMessage.id == SavedChatAnswer.message_id)
+            .where(
+                SavedChatAnswer.user_id == user_id,
+                SavedChatAnswer.college_id == college_id,
+                ChatMessage.session_id == session_id,
+            )
+        )
+        return set(result.scalars().all())
+
+    async def save_answer(
+        self,
+        user_id: uuid.UUID,
+        college_id: uuid.UUID,
+        message_id: uuid.UUID,
+    ) -> SavedChatAnswer:
+        statement = (
+            pg_insert(SavedChatAnswer)
+            .values(
+                user_id=user_id,
+                college_id=college_id,
+                message_id=message_id,
+            )
+            .on_conflict_do_nothing(
+                constraint="uq_saved_chat_answer_user_message"
+            )
+            .returning(SavedChatAnswer)
+        )
+        result = await self.session.execute(statement)
+        saved_answer = result.scalar_one_or_none()
+        if saved_answer is not None:
+            return saved_answer
+
+        result = await self.session.execute(
+            select(SavedChatAnswer).where(
+                SavedChatAnswer.user_id == user_id,
+                SavedChatAnswer.college_id == college_id,
+                SavedChatAnswer.message_id == message_id,
+            )
+        )
+        saved_answer = result.scalar_one_or_none()
+        if saved_answer is None:
+            raise RuntimeError("Saved answer could not be loaded after insert.")
+        return saved_answer
+
+    async def unsave_answer(
+        self,
+        user_id: uuid.UUID,
+        college_id: uuid.UUID,
+        message_id: uuid.UUID,
+    ) -> None:
+        await self.session.execute(
+            delete(SavedChatAnswer).where(
+                SavedChatAnswer.user_id == user_id,
+                SavedChatAnswer.college_id == college_id,
+                SavedChatAnswer.message_id == message_id,
+            )
+        )
+
+    async def list_saved_answers(
+        self,
+        user_id: uuid.UUID,
+        college_id: uuid.UUID,
+        limit: int = 100,
+    ) -> list[tuple[SavedChatAnswer, ChatMessage]]:
+        result = await self.session.execute(
+            select(SavedChatAnswer, ChatMessage)
+            .join(ChatMessage, ChatMessage.id == SavedChatAnswer.message_id)
+            .where(
+                SavedChatAnswer.user_id == user_id,
+                SavedChatAnswer.college_id == college_id,
+            )
+            .order_by(SavedChatAnswer.created_at.desc())
+            .limit(limit)
+        )
+        return list(result.tuples().all())
 
     async def create_feedback(self, feedback: Feedback) -> Feedback:
         """Persists a user feedback rating."""

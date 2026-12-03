@@ -18,78 +18,78 @@ export function useAuth() {
   });
 
   useEffect(() => {
+    let active = true;
+    let requestVersion = 0;
+
     const handleInvalidSession = () => {
+      requestVersion += 1;
       setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
     };
+
+    const verifySession = async (token: string) => {
+      const version = ++requestVersion;
+      setState({ user: null, token, isAuthenticated: true, isLoading: true });
+      let res;
+      try {
+        res = await apiRequest<User>("/auth/me");
+      } catch {
+        if (active && version === requestVersion) {
+          setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
+        }
+        return;
+      }
+      if (
+        !active ||
+        version !== requestVersion ||
+        localStorage.getItem("auth_session_active") !== token
+      ) return;
+
+      if (res.success && res.data) {
+        setState({ user: res.data, token, isAuthenticated: true, isLoading: false });
+      } else if (res.status === 401 || res.status === 403) {
+        markAuthSessionInvalid();
+        handleInvalidSession();
+      } else {
+        setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
+      }
+    };
+
     const handleUpdatedSession = () => {
-      const currentToken = localStorage.getItem("auth_token");
+      const currentToken = localStorage.getItem("auth_session_active");
       if (!currentToken || localStorage.getItem(AUTH_SESSION_INVALID_KEY)) {
         handleInvalidSession();
         return;
       }
-      let user: User | null = null;
-      try {
-        const cached = localStorage.getItem("user_profile");
-        user = cached ? JSON.parse(cached) : null;
-      } catch (e) {}
-      setState({ user, token: currentToken, isAuthenticated: true, isLoading: false });
+      void verifySession(currentToken);
     };
     window.addEventListener("auth-session-invalid", handleInvalidSession);
     window.addEventListener("auth-session-updated", handleUpdatedSession);
 
-    const token = localStorage.getItem("auth_token");
+    const token = localStorage.getItem("auth_session_active");
     if (!token || localStorage.getItem(AUTH_SESSION_INVALID_KEY)) {
+      localStorage.removeItem("auth_token");
+      localStorage.removeItem("refresh_token");
+      localStorage.removeItem("user_profile");
       setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
       return () => {
+        active = false;
         window.removeEventListener("auth-session-invalid", handleInvalidSession);
         window.removeEventListener("auth-session-updated", handleUpdatedSession);
       };
     }
 
-    // 1. Instant hydration from cached profile if present
-    const cachedUser = localStorage.getItem("user_profile");
-    if (cachedUser) {
-      try {
-        const user = JSON.parse(cachedUser);
-        setState({ user, token, isAuthenticated: true, isLoading: false });
-      } catch (e) {}
-    }
-
-    // Refresh the profile; apiRequest renews an expired access token once.
-    apiRequest<User>("/auth/me")
-      .then((res) => {
-        if (localStorage.getItem("auth_token") !== token) return;
-        if (res.success && res.data) {
-          localStorage.setItem("user_profile", JSON.stringify(res.data));
-          setState({
-            user: res.data,
-            token,
-            isAuthenticated: true,
-            isLoading: false,
-          });
-        } else if (res.status === 401 || res.status === 403) {
-          markAuthSessionInvalid();
-          handleInvalidSession();
-        } else {
-          const cached = localStorage.getItem("user_profile");
-          if (!cached) {
-            setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
-          }
-        }
-      })
-      .catch(() => {
-        if (localStorage.getItem("auth_token") !== token) return;
-        const cached = localStorage.getItem("user_profile");
-        if (!cached) setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
-      });
+    localStorage.removeItem("user_profile");
+    void verifySession(token);
 
     return () => {
+      active = false;
       window.removeEventListener("auth-session-invalid", handleInvalidSession);
       window.removeEventListener("auth-session-updated", handleUpdatedSession);
     };
   }, []);
 
-  const logout = () => {
+  const logout = async () => {
+    await apiRequest<boolean>("/auth/logout", { method: "POST" });
     clearAuthSession();
     setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
     window.location.href = "/login";

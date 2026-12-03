@@ -1,10 +1,10 @@
-"""Multi-Provider AI Foundation Service.
+"""Gemini-only AI generation service with ordered model failover.
 
-Implements automatic failover across Gemini → OpenAI → xKiro with per-model
+Implements automatic failover across configured Gemini models with per-model
 circuit breaking, exponential backoff, Retry-After support, and telemetry.
 
-Provider priority: Gemini (all configured models) → OpenAI (all configured
-models) → xKiro (all configured models) → controlled unavailability response.
+Provider priority: Gemini models in configured priority order, followed by a
+controlled offline/knowledge-grounded response when those models are unavailable.
 
 Existing bugs fixed:
 - _generate_offline_grounded previously returned provider='ADMIN_VERIFIED'
@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.ai import AIProviderEvent
 from app.services.provider_health import provider_health_tracker
+from app.services.multilingual_config import multilingual_config
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ def _jitter_backoff(attempt: int, base: float = 1.0, cap: float = 30.0) -> float
 
 
 class AIProviderService:
-    """Enterprise AI Gateway with automatic multi-provider, multi-model failover."""
+    """AI Gateway with Gemini-only, multi-model failover."""
 
     def __init__(self):
         self.gemini_key = settings.GEMINI_API_KEY
@@ -117,14 +118,12 @@ class AIProviderService:
         language: str = "en",
         session: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """Generates a response using automated multi-tier, multi-model failover.
+        """Generates a response using ordered Gemini models and grounded fallback.
 
         Priority order:
         1. Gemini: Try models one by one (gemini-1.5-flash -> gemini-2.0-flash -> gemini-2.0-flash-lite -> gemini-1.5-flash-8b -> gemini-1.5-pro)
-        2. OpenAI: If Gemini models fail, automatically switch to OpenAI and try models one by one (gpt-4o-mini -> gpt-4o -> gpt-3.5-turbo)
-        3. xKiro: If configured, try xKiro models
-        4. Institutional Grounded Synthesis: If all online providers fail but knowledge chunks exist, answer from official college records
-        5. Friendly fallback: Guarantee the user always receives an answer
+        2. Institutional Grounded Synthesis: If Gemini models fail but knowledge chunks exist, answer from official college records
+        3. Friendly fallback: Return the configured unavailable message
         """
         start_time = time.time()
         total_attempts = 0
@@ -136,37 +135,24 @@ class AIProviderService:
             and "placeholder" not in self.gemini_key.lower()
             and len(self.gemini_key) >= 15
         )
-        openai_key = settings.OPENAI_API_KEY or settings.SECONDARY_AI_API_KEY
-        has_openai = bool(
-            openai_key
-            and "placeholder" not in openai_key.lower()
-            and len(openai_key) >= 15
-        )
-        xkiro_key = settings.XKIRO_API_KEY
-        has_xkiro = bool(
-            xkiro_key
-            and "placeholder" not in xkiro_key.lower()
-            and len(xkiro_key) >= 15
-        )
-
         providers = []
-        if has_gemini:
-            providers.append(("GEMINI", settings.gemini_model_list, self._attempt_gemini))
-        if has_openai:
-            providers.append(("OPENAI", settings.openai_model_list, self._attempt_openai))
-        if has_xkiro:
-            providers.append(("XKIRO", settings.xkiro_model_list, self._attempt_xkiro))
+        if settings.AI_PROVIDER_CALLS_ENABLED:
+            if has_gemini:
+                providers.append(("GEMINI", settings.gemini_model_list, self._attempt_gemini))
 
         # 2. Iterate through each provider and test models one by one
         previous_provider = None
 
-        for provider_name, model_list, attempt_fn in providers:
-            if not model_list:
+        for provider_name, raw_model_list, attempt_fn in providers:
+            if not raw_model_list:
                 continue
 
+            # Keep the configured model priority stable; health metrics must not
+            # silently change which Gemini model is attempted first.
+            model_list = list(raw_model_list)
             provider_aborted = False
 
-            for model in model_list:
+            for model_idx, model in enumerate(model_list):
                 if provider_aborted:
                     break
 
@@ -179,10 +165,31 @@ class AIProviderService:
                     logger.info("Switching AI provider from %s to %s (starting with model %s)", previous_provider, provider_name, model)
                     await provider_health_tracker.record_fallback_event(previous_provider, model)
 
-                total_attempts += 1
                 try:
-                    logger.info("Calling %s model '%s'...", provider_name, model)
-                    result = await attempt_fn(prompt, system_instruction, context_chunks, model)
+                    max_retries = max(0, int(settings.AI_MAX_RETRIES))
+                    has_alternative_models = (model_idx < len(model_list) - 1)
+                    for retry_index in range(max_retries + 1):
+                        total_attempts += 1
+                        try:
+                            logger.info("Calling %s model '%s' (attempt %s/%s)...", provider_name, model, retry_index + 1, max_retries + 1)
+                            result = await attempt_fn(prompt, system_instruction, context_chunks, model)
+                            if not result.get("text", "").strip():
+                                raise _RetriableFailure(
+                                    f"{provider_name}::{model} returned an empty response"
+                                )
+                            break
+                        except _RetriableFailure as exc:
+                            # Fastest switching: If rate limited, timed out, or alternative models exist in pool,
+                            # switch to the next fastest model immediately with 0 delay
+                            if (getattr(exc, "is_rate_limited", False) or getattr(exc, "is_timeout", False)) and has_alternative_models:
+                                logger.info("%s::%s throttled/timed out. Instantly switching to next fastest model...", provider_name, model)
+                                raise
+                            if retry_index >= max_retries:
+                                raise
+                            await provider_health_tracker.record_retry(provider_name, model)
+                            retry_after = getattr(exc, "retry_after", None)
+                            delay = retry_after if retry_after is not None else min(0.2, _jitter_backoff(retry_index))
+                            await asyncio.sleep(max(0.0, min(float(delay), 30.0)))
                     latency = int((time.time() - start_time) * 1000)
                     result.update({
                         "provider": provider_name,
@@ -201,6 +208,8 @@ class AIProviderService:
                             latency_ms=latency,
                             prompt_tokens=result.get("prompt_tokens", 0),
                             completion_tokens=result.get("completion_tokens", 0),
+                            provider_name=provider_name,
+                            model_name=model,
                         )
                     return result
 
@@ -211,6 +220,17 @@ class AIProviderService:
                     await provider_health_tracker.record_failure(
                         provider_name, model, detail, permanent=True
                     )
+                    if session:
+                        await self._log_telemetry(
+                            session=session,
+                            event_type="GENERATION_FAILED",
+                            latency_ms=int((time.time() - start_time) * 1000),
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            error_message=detail,
+                            provider_name=provider_name,
+                            model_name=model,
+                        )
 
                     if _is_provider_auth_failure(detail):
                         logger.warning(
@@ -233,6 +253,17 @@ class AIProviderService:
                     await provider_health_tracker.record_failure(
                         provider_name, model, detail, permanent=False
                     )
+                    if session:
+                        await self._log_telemetry(
+                            session=session,
+                            event_type="GENERATION_FAILED",
+                            latency_ms=int((time.time() - start_time) * 1000),
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            error_message=detail,
+                            provider_name=provider_name,
+                            model_name=model,
+                        )
                     logger.warning(
                         "%s model '%s' rate limited or temporary error (%s). Automatically switching to next model...",
                         provider_name, model, detail
@@ -247,14 +278,26 @@ class AIProviderService:
                     await provider_health_tracker.record_failure(
                         provider_name, model, detail, permanent=False
                     )
+                    if session:
+                        await self._log_telemetry(
+                            session=session,
+                            event_type="GENERATION_FAILED",
+                            latency_ms=int((time.time() - start_time) * 1000),
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            error_message=detail,
+                            provider_name=provider_name,
+                            model_name=model,
+                        )
                     continue
 
             previous_provider = provider_name
 
-        # 3. All online AI providers exhausted — guarantee the user always receives an answer
+        # 3. No online model succeeded. Return an explicit unavailable state instead
+        # of presenting a generic reassurance as a successful AI-generated answer.
         latency = int((time.time() - start_time) * 1000)
         logger.warning(
-            "All online AI providers exhausted after %s attempts. Activating institutional fallback answer guarantee.",
+            "All online AI providers exhausted after %s attempts.",
             total_attempts,
         )
 
@@ -269,7 +312,7 @@ class AIProviderService:
                 error_message="; ".join(fallback_reasons[-3:]) if fallback_reasons else "All online models unavailable",
             )
 
-        # 4. If no institutional context chunks exist, provide a helpful and reassuring answer
+        # 4. Without evidence or a successful model, fail visibly and safely.
         if session:
             await self._log_telemetry(
                 session=session,
@@ -280,31 +323,20 @@ class AIProviderService:
                 error_message="; ".join(fallback_reasons[-3:]),
             )
 
-        if language == "hi":
-            fallback_text = (
-                "नमस्ते! आपके प्रश्न के संबंध में कॉलेज के आधिकारिक रिकॉर्ड में कोई विशिष्ट जानकारी नहीं मिली। "
-                "कॉलेज प्रवेश, शुल्क, पाठ्यक्रम या किसी अन्य जानकारी के लिए कृपया कॉलेज सहायता केंद्र से संपर्क करें।"
-            )
-        elif language == "gu":
-            fallback_text = (
-                "નમસ્તે! તમારા પ્રશ્ન સંદર્ભે કોલેજના અધિકૃત રેકોર્ડમાં કોઈ ચોક્કસ માહિતી મળી નથી. "
-                "પ્રવેશ, ફી, અભ્યાસક્રમ અથવા વધુ સહાય માટે કૃપા કરીને કોલેજ હેલ્પડેસ્કનો સંપર્ક કરો."
-            )
-        else:
-            fallback_text = (
-                "Hello! While our online AI models are currently experiencing high demand or undergoing maintenance, "
-                "I am available to assist you. For detailed college admissions, fees, schedules, or department circulars, "
-                "please check the official college portal or contact the campus administration desk."
-            )
+        fallback_text = (
+            f"{multilingual_config.get_fallback_message(language)}\n\n"
+            "The AI answer service is temporarily unavailable. No AI answer has been "
+            "generated or verified for this request. Please try again shortly."
+        )
 
         return {
             "text": fallback_text,
-            "provider": "CAMPUSAI_ASSISTANT",
-            "model": "failover-guarantee",
+            "provider": "UNAVAILABLE",
+            "model": "none",
             "prompt_tokens": len(prompt.split()),
             "completion_tokens": len(fallback_text.split()),
             "latency_ms": latency,
-            "answer_mode": "COLLEGE_KNOWLEDGE" if context_chunks else "GENERAL_AI",
+            "answer_mode": "UNAVAILABLE",
             "fallback_reason": "; ".join(fallback_reasons),
             "attempt_count": total_attempts,
         }
@@ -321,6 +353,7 @@ class AIProviderService:
         model: str,
     ) -> Dict[str, Any]:
         """Calls Gemini REST API for the given model."""
+        self._ensure_provider_calls_enabled()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent"
@@ -345,14 +378,17 @@ class AIProviderService:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=float(settings.AI_TIMEOUT_SECONDS)) as client:
+            req_timeout = min(float(settings.AI_TIMEOUT_SECONDS), 12.0)
+            async with httpx.AsyncClient(timeout=req_timeout) as client:
                 res = await client.post(
                     url,
                     headers={"x-goog-api-key": self.gemini_key},
                     json=payload,
                 )
         except (httpx.TimeoutException, httpx.ConnectError) as exc:
-            raise _RetriableFailure(f"GEMINI::{model} transport error: {exc}") from exc
+            err = _RetriableFailure(f"GEMINI::{model} transport error: {exc}")
+            err.is_timeout = True
+            raise err from exc
 
         self._raise_for_status(res, "GEMINI", model)
 
@@ -370,6 +406,11 @@ class AIProviderService:
             "completion_tokens": usage.get("candidatesTokenCount", len(answer_text.split())),
         }
 
+    @staticmethod
+    def _ensure_provider_calls_enabled() -> None:
+        if not settings.AI_PROVIDER_CALLS_ENABLED:
+            raise RuntimeError("External AI provider calls are disabled.")
+
     # ------------------------------------------------------------------
     # OpenAI
     # ------------------------------------------------------------------
@@ -382,6 +423,7 @@ class AIProviderService:
         model: str,
     ) -> Dict[str, Any]:
         """Calls OpenAI API using the official AsyncOpenAI SDK."""
+        self._ensure_provider_calls_enabled()
         api_key = settings.OPENAI_API_KEY or settings.SECONDARY_AI_API_KEY
         if not api_key:
             raise _PermanentFailure("No OpenAI API key configured")
@@ -391,7 +433,8 @@ class AIProviderService:
         if evidence_str:
             system_content = f"{system_instruction}\n\nEVIDENCE:\n{evidence_str}"
 
-        client = AsyncOpenAI(api_key=api_key, timeout=float(settings.AI_TIMEOUT_SECONDS))
+        req_timeout = min(float(settings.AI_TIMEOUT_SECONDS), 12.0)
+        client = AsyncOpenAI(api_key=api_key, timeout=req_timeout)
         try:
             completion = await client.chat.completions.create(
                 model=model,
@@ -409,9 +452,16 @@ class AIProviderService:
                 raise _PermanentFailure(f"OpenAI auth error: {exc}") from exc
             if "400" in exc_str or "model" in exc_str.lower() and "not found" in exc_str.lower():
                 raise _PermanentFailure(f"OpenAI permanent error: {exc}") from exc
-            if "429" in exc_str or "500" in exc_str or "timeout" in exc_str.lower() or "connection" in exc_str.lower():
+            if "429" in exc_str:
+                err = _RetriableFailure(f"OpenAI rate limited: {exc}")
+                err.is_rate_limited = True
+                raise err from exc
+            if "timeout" in exc_str.lower() or "timed out" in exc_str.lower() or "504" in exc_str:
+                err = _RetriableFailure(f"OpenAI timeout error: {exc}")
+                err.is_timeout = True
+                raise err from exc
+            if "500" in exc_str or "connection" in exc_str.lower():
                 err = _RetriableFailure(f"OpenAI retriable error: {exc}")
-                # Try to extract Retry-After from the exception message
                 raise err from exc
             raise _RetriableFailure(f"OpenAI unexpected error: {exc}") from exc
 
@@ -436,10 +486,11 @@ class AIProviderService:
     ) -> Dict[str, Any]:
         """Calls xKiro via its OpenAI-compatible REST endpoint using httpx.
 
-        NOTE: Model names 'xkiro-chat' and 'xkiro-fast' are placeholders.
-        Verify actual model identifiers against xKiro API documentation before
-        deploying to production.
+        Model IDs must use xKiro's catalog form (vendor/model), for example
+        ``openai/gpt-6.1-sol``. The configured list should be refreshed against
+        the provider's live catalog when model defaults are updated.
         """
+        self._ensure_provider_calls_enabled()
         api_key = settings.XKIRO_API_KEY
         if not api_key:
             raise _PermanentFailure("No xKiro API key configured (XKIRO_API_KEY)")
@@ -501,6 +552,10 @@ class AIProviderService:
 
         if res.status_code in _RETRIABLE_STATUSES:
             err = _RetriableFailure(f"{provider}::{model} HTTP {res.status_code}: {response_text}")
+            if res.status_code == 429:
+                err.is_rate_limited = True
+            elif res.status_code in (504, 408):
+                err.is_timeout = True
             # Respect Retry-After header
             retry_after = res.headers.get("Retry-After")
             if retry_after:
@@ -605,6 +660,8 @@ class AIProviderService:
         prompt_tokens: int,
         completion_tokens: int,
         error_message: Optional[str] = None,
+        provider_name: Optional[str] = None,
+        model_name: Optional[str] = None,
     ) -> bool:
         """Records runtime AI operational metrics to the ai_provider_events table.
 
@@ -627,6 +684,8 @@ class AIProviderService:
             event = AIProviderEvent(
                 id=uuid.uuid4(),
                 event_type=event_type,
+                provider_name=provider_name,
+                model_name=model_name,
                 latency_ms=latency_ms,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,

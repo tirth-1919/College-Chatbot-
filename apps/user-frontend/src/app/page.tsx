@@ -16,7 +16,15 @@ export default function LandingPage() {
   return (
     <div className="flex flex-col min-h-[calc(100vh-4rem)]">
       {/* Hero Section */}
-      <section className="flex flex-col items-center justify-center pt-20 pb-16 px-4 text-center max-w-5xl mx-auto">
+      <section className="flex flex-col items-center justify-center pt-16 pb-16 px-4 text-center max-w-5xl mx-auto">
+        <div className="flex items-center justify-center mb-6">
+          <img
+            src="/logo.png"
+            alt="AI FAQ Chat Bot"
+            className="h-28 sm:h-36 w-auto object-contain drop-shadow-lg"
+          />
+        </div>
+
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#2A2A30] bg-[#111114] text-xs text-[#A1A1AA] mb-8">
           <ShieldCheck className="h-4 w-4 text-[#10B981]" />
           <span>Strictly Grounded in Official College Knowledge</span>
@@ -58,7 +66,7 @@ export default function LandingPage() {
               Architecture
             </span>
             <h2 className="text-2xl sm:text-3xl font-bold text-[#F5F5F5]">
-              How AI FAQ Colleges Chatbot Delivers Zero Hallucinations
+              Answers Grounded in College Records
             </h2>
           </div>
 
@@ -143,11 +151,13 @@ export default function LandingPage() {
       {/* Footer */}
       <footer className="mt-auto border-t border-[#2A2A30] bg-[#111114] py-8 px-4">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#A1A1AA]">
-          <div className="flex items-center gap-2">
-            <div className="h-6 w-6 rounded-md bg-[#6366F1] flex items-center justify-center text-white font-bold text-xs">
-              C
-            </div>
-            <span className="font-semibold text-[#F5F5F5]">AI FAQ Colleges Chatbot</span>
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/logo-icon.png"
+              alt="AI FAQ Chat Bot Logo"
+              className="h-7 w-7 object-contain"
+            />
+            <span className="font-semibold text-[#F5F5F5]">AI FAQ Chat Bot</span>
             <span>— Enterprise Multi-Tenant SaaS</span>
           </div>
 

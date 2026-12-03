@@ -155,12 +155,62 @@ async def test_invitation_uses_configured_frontend_url_without_logging_token_or_
     )
 
     sent_content = transport.messages[0][2]
-    assert f"{frontend_url}/accept-invitation?token=one-time+token%2Fwith%2Breserved%3Fcharacters" in sent_content
+    assert f"{frontend_url}/accept-invitation/?token=one-time+token%2Fwith%2Breserved%3Fcharacters" in sent_content
     assert invitation_token not in notification.content
     assert invitation_token not in caplog.text
     assert frontend_url not in caplog.text
     assert "accept-invitation" not in notification.content
     assert notification.delivery_status == "SENT"
+
+
+@pytest.mark.asyncio
+async def test_registration_notifications_use_configured_user_frontend_url(monkeypatch):
+    frontend_url = "https://users.example.test"
+    monkeypatch.setattr(settings, "USER_FRONTEND_URL", frontend_url)
+    transport = MockEmailTransport()
+    service = NotificationService(email_transport=transport)
+
+    await service.notify_registration_submitted(
+        recipient_email="applicant@example.edu",
+        college_name="Example College",
+        tracking_code="A+B",
+    )
+    await service.notify_additional_info_requested(
+        recipient_email="applicant@example.edu",
+        college_name="Example College",
+        tracking_code="A+B",
+        prompt="Confirm the official domain.",
+    )
+
+    assert f"{frontend_url}/registration-status/?code=A%2BB" in transport.messages[0][2]
+    assert f"{frontend_url}/registration-status/?code=A%2BB" in transport.messages[1][2]
+    assert all("localhost" not in message[2] for message in transport.messages)
+
+
+@pytest.mark.asyncio
+async def test_approval_and_onboarding_notifications_use_configured_admin_frontend_url(
+    monkeypatch,
+):
+    frontend_url = "https://admin.example.test"
+    monkeypatch.setattr(settings, "ADMIN_FRONTEND_URL", frontend_url)
+    transport = MockEmailTransport()
+    service = NotificationService(email_transport=transport)
+    college_id = uuid.uuid4()
+
+    await service.notify_registration_approved(
+        recipient_email="admin@example.edu",
+        college_name="Example College",
+        college_id=college_id,
+    )
+    await service.notify_onboarding_completed(
+        recipient_email="admin@example.edu",
+        college_name="Example College",
+        college_id=college_id,
+    )
+
+    assert f"{frontend_url}/login/" in transport.messages[0][2]
+    assert f"{frontend_url}/college-admin/dashboard/" in transport.messages[1][2]
+    assert all("localhost" not in message[2] for message in transport.messages)
 
 
 @pytest.mark.asyncio
@@ -206,6 +256,18 @@ def test_production_rejects_localhost_and_non_https_frontend_urls(frontend_url):
             {
                 "ENVIRONMENT": "production",
                 "ADMIN_FRONTEND_URL": frontend_url,
+                "DATABASE_APP_ROLE_URL": (
+                    "postgresql+asyncpg://college_app_user:test-password@"
+                    "db.project-ref.supabase.co:5432/postgres"
+                ),
+                "SUPABASE_URL": "https://project-ref.supabase.co",
+                "SUPABASE_SERVICE_ROLE_KEY": "test-service-role-key",
+                "JWT_SECRET_KEY": "a" * 64,
+                "RLS_CONTEXT_SECRET": "64" * 32,
+                "REDIS_URL": "rediss://default:test-password@redis.example.test:6379",
+                "CELERY_BROKER_URL": "rediss://default:test-password@redis.example.test:6379",
+                "AI_PROVIDER_CALLS_ENABLED": True,
+                "GEMINI_API_KEY": "test-provider-key",
             }
         )
 
@@ -215,6 +277,23 @@ def test_production_accepts_public_https_frontend_url():
         {
             "ENVIRONMENT": "production",
             "ADMIN_FRONTEND_URL": "https://admin.example.test",
+            "USER_FRONTEND_URL": "https://users.example.test",
+            "BACKEND_CORS_ORIGINS": [
+                "https://admin.example.test",
+                "https://users.example.test",
+            ],
+            "DATABASE_APP_ROLE_URL": (
+                "postgresql+asyncpg://college_app_user:test-password@"
+                "db.project-ref.supabase.co:5432/postgres"
+            ),
+            "SUPABASE_URL": "https://project-ref.supabase.co",
+            "SUPABASE_SERVICE_ROLE_KEY": "test-service-role-key",
+            "JWT_SECRET_KEY": "a" * 64,
+            "RLS_CONTEXT_SECRET": "64" * 32,
+            "REDIS_URL": "rediss://default:test-password@redis.example.test:6379",
+            "CELERY_BROKER_URL": "rediss://default:test-password@redis.example.test:6379",
+            "AI_PROVIDER_CALLS_ENABLED": True,
+            "GEMINI_API_KEY": "test-provider-key",
         }
     )
     assert config.ADMIN_FRONTEND_URL == "https://admin.example.test"

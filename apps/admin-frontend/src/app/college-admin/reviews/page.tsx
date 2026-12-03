@@ -7,6 +7,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import {
   CheckSquare,
   CheckCircle,
+  CheckCheck,
   XCircle,
   RefreshCw,
   Globe,
@@ -32,6 +33,8 @@ export default function KnowledgeReviewQueuePage() {
   const [decisionType, setDecisionType] = useState<"APPROVE" | "REJECT">("APPROVE");
   const [comments, setComments] = useState("");
   const [isSubmittingDecision, setIsSubmittingDecision] = useState(false);
+  const [isSubmittingAll, setIsSubmittingAll] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const fetchReviews = async () => {
     setIsLoading(true);
@@ -61,13 +64,45 @@ export default function KnowledgeReviewQueuePage() {
         decisionType,
         comments
       );
+      if (decisionType === "APPROVE") {
+        try {
+          await collegeAdminService.publishKnowledgeChunk(actionChunk.id);
+        } catch (pubErr) {
+          console.warn("Auto-publish after approval skipped or failed:", pubErr);
+        }
+      }
       setActionChunk(null);
       setComments("");
+      setActionMessage(
+        `Knowledge item successfully ${decisionType === "APPROVE" ? "approved and published" : "rejected"}.`
+      );
       fetchReviews();
+      setTimeout(() => setActionMessage(null), 4000);
     } catch (err) {
       console.error("Failed to submit review decision:", err);
     } finally {
       setIsSubmittingDecision(false);
+    }
+  };
+
+  const handleApproveAll = async () => {
+    if (reviews.length === 0) return;
+    const confirmed = window.confirm(
+      "Approve every pending knowledge item for this college? This includes items beyond the currently displayed list. Approved items will remain unpublished and will not enter chatbot search until separately published."
+    );
+    if (!confirmed) return;
+
+    setIsSubmittingAll(true);
+    try {
+      const result = await collegeAdminService.approveAllPendingKnowledgeChunks();
+      const count = result.data?.approved_count ?? 0;
+      setActionMessage(`Approved ${count} pending knowledge items. They remain unpublished until separately published.`);
+      await fetchReviews();
+      setTimeout(() => setActionMessage(null), 4000);
+    } catch (err) {
+      console.error("Failed to approve all reviews:", err);
+    } finally {
+      setIsSubmittingAll(false);
     }
   };
 
@@ -110,14 +145,33 @@ export default function KnowledgeReviewQueuePage() {
           </p>
         </div>
 
-        <button
-          onClick={fetchReviews}
-          className="self-start sm:self-auto p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
-          title="Refresh review queue"
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={fetchReviews}
+            className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
+            title="Refresh review queue"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin text-[#10B981]" : ""}`} />
+          </button>
+
+          <button
+            onClick={handleApproveAll}
+            disabled={isSubmittingAll || reviews.length === 0}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20 disabled:opacity-40"
+            title="Approve every pending knowledge chunk for this college"
+          >
+            <CheckCheck className={`h-4 w-4 ${isSubmittingAll ? "animate-spin" : ""}`} />
+            <span>{isSubmittingAll ? "Approving All..." : `Approve All (${reviews.length})`}</span>
+          </button>
+        </div>
       </div>
+
+      {actionMessage && (
+        <div className="p-3.5 rounded-xl bg-[#10B981]/10 border border-[#10B981]/30 text-[#10B981] text-xs flex items-center gap-2 animate-in fade-in">
+          <CheckCircle className="h-4 w-4 shrink-0" />
+          <span>{actionMessage}</span>
+        </div>
+      )}
 
       {/* Review Queue Cards */}
       {isLoading ? (

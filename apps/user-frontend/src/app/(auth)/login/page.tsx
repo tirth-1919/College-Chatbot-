@@ -4,12 +4,11 @@ import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { authService } from "@/services/auth-service";
-import { Lock, Mail, AlertCircle, ArrowRight, Eye, EyeOff, UserCheck, Zap, CheckCircle2 } from "lucide-react";
+import { Lock, Mail, AlertCircle, ArrowRight, Eye, EyeOff } from "lucide-react";
 
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const autologinParam = searchParams.get("autologin");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -20,7 +19,19 @@ function LoginContent() {
     searchParams.get("session_expired") === "1" ? "Your session expired. Please sign in again." : null
   );
   const [forgotSent, setForgotSent] = useState(false);
-  const [autoLoggingIn, setAutoLoggingIn] = useState(false);
+
+  useEffect(() => {
+    try {
+      const rememberedEmail = sessionStorage.getItem("remembered_email");
+      if (rememberedEmail) {
+        setEmail(rememberedEmail);
+        setRememberMe(true);
+      }
+      localStorage.removeItem("remembered_email");
+    } catch (error) {
+      console.warn("Unable to access temporary remembered login details.", error);
+    }
+  }, []);
 
   const performLogin = async (loginEmail: string, loginPass: string) => {
     setError(null);
@@ -31,8 +42,11 @@ function LoginContent() {
     setLoading(false);
 
     if (res.success && res.data) {
-      if (rememberMe) {
-        localStorage.setItem("remembered_email", loginEmail);
+      try {
+        if (rememberMe) sessionStorage.setItem("remembered_email", loginEmail);
+        else sessionStorage.removeItem("remembered_email");
+      } catch (error) {
+        console.warn("Unable to remember the login email for this tab.", error);
       }
       
       const requestedDestination = searchParams.get("redirect") || "/chat";
@@ -46,32 +60,12 @@ function LoginContent() {
       window.location.assign(destination);
     } else {
       setError(res.error || "Failed to sign in. Please verify your credentials.");
-      setAutoLoggingIn(false);
     }
   };
-
-  // Check URL parameter for automatic login
-  useEffect(() => {
-    if (autologinParam === "true" || autologinParam === "1" || autologinParam === "student") {
-      setAutoLoggingIn(true);
-      setEmail("student@gmail.com");
-      setPassword("Admin@12345");
-      const timer = setTimeout(() => {
-        performLogin("student@gmail.com", "Admin@12345");
-      }, 400);
-      return () => clearTimeout(timer);
-    }
-  }, [autologinParam]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     performLogin(email, password);
-  };
-
-  const quickFill = (demoEmail: string, demoPass: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPass);
-    performLogin(demoEmail, demoPass);
   };
 
   const handleForgotPassword = () => {
@@ -86,16 +80,13 @@ function LoginContent() {
   return (
     <div className="flex items-center justify-center min-h-[calc(100vh-4rem)] px-4">
       <div className="w-full max-w-md p-8 rounded-2xl border border-[#2A2A30] bg-[#111114] shadow-2xl">
-        {/* Automatic ID Login Banner if triggered */}
-        {autoLoggingIn && (
-          <div className="mb-6 p-3.5 rounded-xl bg-[#6366F1]/20 border border-[#6366F1]/50 text-white flex items-center gap-3 animate-pulse">
-            <Zap className="h-5 w-5 text-[#818CF8] shrink-0" />
-            <div className="text-xs">
-              <div className="font-semibold text-[#F5F5F5]">Automatic ID Login Triggered</div>
-              <div className="text-[#A1A1AA] text-[11px]">Signing in as Student (student@gmail.com)...</div>
-            </div>
-          </div>
-        )}
+        <div className="flex justify-center mb-4">
+          <img
+            src="/logo.png"
+            alt="AI FAQ Chat Bot"
+            className="h-20 w-auto object-contain drop-shadow"
+          />
+        </div>
 
         <h2 className="text-2xl font-bold tracking-tight mb-2 text-center text-[#F5F5F5]">
           Sign In to Your Account
@@ -116,23 +107,6 @@ function LoginContent() {
             If an account exists for {email}, a password reset link has been dispatched.
           </div>
         )}
-
-        {/* 1-Click Auto Login Quick Action */}
-        <button
-          type="button"
-          onClick={() => quickFill("student@gmail.com", "Admin@12345")}
-          disabled={loading}
-          className="w-full mb-5 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#6366F1] to-[#8B5CF6] hover:opacity-95 text-white text-xs font-semibold flex items-center justify-center gap-2 transition shadow-lg shadow-[#6366F1]/25 cursor-pointer"
-        >
-          <Zap className="h-4 w-4 fill-current" />
-          <span>Automatic One-Click Student Login</span>
-        </button>
-
-        <div className="relative flex py-2 items-center mb-4">
-          <div className="flex-grow border-t border-[#2A2A30]"></div>
-          <span className="flex-shrink mx-3 text-[11px] text-[#A1A1AA] uppercase tracking-wider font-mono">or manual credentials</span>
-          <div className="flex-grow border-t border-[#2A2A30]"></div>
-        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

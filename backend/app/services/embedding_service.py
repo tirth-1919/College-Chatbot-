@@ -1,4 +1,4 @@
-"""Gemini Vector Embedding Service (text-embedding-004, 768 Dimensions).
+"""Gemini Vector Embedding Service (gemini-embedding-001, 768 Dimensions).
 
 Generates semantic embeddings for pgvector-backed retrieval. Deterministic
 fallback vectors are intentionally excluded from the live storage path: if the
@@ -19,7 +19,7 @@ class EmbeddingService:
     """Manages 768-dimensional vector embeddings for institutional RAG."""
 
     DIMENSION = 768
-    MODEL_NAME = "text-embedding-004"
+    MODEL_NAME = "gemini-embedding-001"
 
     def __init__(self):
         self.api_key = settings.GEMINI_API_KEY
@@ -45,6 +45,9 @@ class EmbeddingService:
         cleaned = text.strip()
         if not cleaned:
             return [0.0] * self.DIMENSION
+
+        if not settings.AI_PROVIDER_CALLS_ENABLED:
+            raise RuntimeError("External AI provider calls are disabled.")
 
         if self.is_placeholder_key:
             raise RuntimeError(

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.dependencies.auth import get_current_user, get_optional_current_user
@@ -45,6 +46,21 @@ async def test_valid_access_token_resolves_active_user():
 
     assert resolved is user
     assert decode_token(token)["token_type"] == "access"
+
+
+@pytest.mark.asyncio
+async def test_httponly_cookie_access_token_resolves_active_user():
+    user_id = uuid.uuid4()
+    user = SimpleNamespace(id=user_id, role="STUDENT", is_active=True)
+    token = create_access_token(subject=str(user_id), role="STUDENT")
+    request = Request({"type": "http", "headers": [(b"cookie", f"access_token={token}".encode())], "method": "GET", "path": "/api/v1/auth/me", "query_string": b"", "server": ("test", 80), "client": ("test", 1234), "scheme": "http"})
+
+    with patch("app.dependencies.auth.set_rls_context", new=AsyncMock()), patch(
+        "app.dependencies.auth.UserRepository.get_by_id", new=AsyncMock(return_value=user)
+    ):
+        resolved = await get_current_user(None, AsyncMock(), request)
+
+    assert resolved is user
 
 
 @pytest.mark.asyncio

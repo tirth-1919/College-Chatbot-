@@ -8,7 +8,7 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 const mockStorage: Record<string, string> = {
-  admin_auth_token: "test-bearer-token-abc123",
+  admin_session_active: "1",
   admin_college_id: "11111111-1111-1111-1111-111111111111",
 };
 

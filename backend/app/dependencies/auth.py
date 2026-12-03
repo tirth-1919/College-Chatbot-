@@ -16,7 +16,7 @@ This satisfies the RLS functions ``current_app_user_id()`` and
 
 import uuid
 from typing import Callable, List, Optional
-from fastapi import Depends, HTTPException, Security, status
+from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db, set_rls_context
@@ -31,6 +31,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 async def get_current_user(
     auth_credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
     session: AsyncSession = Depends(get_db),
+    request: Request = None,
 ) -> User:
     """Extracts and validates the JWT bearer token, returning the authenticated User.
 
@@ -39,14 +40,15 @@ async def get_current_user(
       - ``app.is_super_admin``
     College GUC (``app.current_college_id``) is set by tenant dependencies.
     """
-    if not auth_credentials or not auth_credentials.credentials:
+    token = (auth_credentials.credentials if auth_credentials else None) or (request.cookies.get("access_token") if request else None)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication bearer token required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token_payload = decode_token(auth_credentials.credentials)
+    token_payload = decode_token(token)
     if not token_payload:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -150,11 +152,13 @@ async def get_current_user(
 async def get_optional_current_user(
     auth_credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
     session: AsyncSession = Depends(get_db),
+    request: Request = None,
 ) -> Optional[User]:
     """Extracts User if a valid JWT is present, or returns None for anonymous visitors."""
-    if not auth_credentials or not auth_credentials.credentials:
+    token = (auth_credentials.credentials if auth_credentials else None) or (request.cookies.get("access_token") if request else None)
+    if not token:
         return None
-    token_payload = decode_token(auth_credentials.credentials)
+    token_payload = decode_token(token)
     if not token_payload:
         return None
     if token_payload.get("token_type", "access") != "access":

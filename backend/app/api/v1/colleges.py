@@ -2,11 +2,15 @@
 
 import uuid
 from pathlib import Path
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.database.session import get_db
+from app.database.session import get_db, set_rls_context
+from app.models.academic import AcademicCourse, CollegeGalleryImage
 from app.models.college import College
 from app.models.user import User
 from app.repositories.college_repository import CollegeRepository
@@ -22,8 +26,22 @@ from app.schemas.common import APIResponse
 from app.dependencies.auth import get_current_user, get_optional_current_user, require_super_admin
 from app.schemas.registration import PublicRegistrationStatusResponse
 from app.middleware.rate_limit import rate_limit
+from app.services.storage_service import document_storage_service
+from app.services.tenant_service import TenantService
 
 router = APIRouter(prefix="/colleges", tags=["Colleges & Tenants"])
+
+
+class AdmissionDeadlineItem(BaseModel):
+    """A college-approved upcoming admissions deadline."""
+
+    id: uuid.UUID
+    name: str
+    deadline_date: date
+    course_name: str
+    source_document: Optional[uuid.UUID] = None
+    source_page: Optional[int] = None
+
 
 GENERIC_DOMAINS = {
     "gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "icloud.com",
@@ -170,6 +188,67 @@ async def get_college_details(
     )
 
 
+@router.get(
+    "/{college_id}/admission-deadlines",
+    response_model=APIResponse[List[AdmissionDeadlineItem]],
+    summary="List approved upcoming admission deadlines",
+    dependencies=[Depends(rate_limit(max_requests=30, window_seconds=60))],
+)
+async def list_admission_deadlines(
+    college_id: uuid.UUID,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Returns only explicitly entered deadlines from active, approved course records."""
+    await set_rls_context(
+        session,
+        college_id=college_id,
+        user_id=current_user.id if current_user else None,
+        is_super_admin=bool(current_user and current_user.role == "SUPER_ADMIN"),
+    )
+    college = await session.scalar(
+        select(College).where(
+            College.id == college_id,
+            College.status == "APPROVED",
+            College.is_active.is_(True),
+        )
+    )
+    if college is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="College not found.")
+
+    today = datetime.now(timezone.utc).date()
+    courses = (
+        await session.execute(
+            select(AcademicCourse)
+            .where(
+                AcademicCourse.college_id == college_id,
+                AcademicCourse.active_status.is_(True),
+                AcademicCourse.verification_status.in_(("APPROVED", "VERIFIED")),
+                AcademicCourse.admission_deadline.is_not(None),
+                AcademicCourse.admission_deadline_name.is_not(None),
+                AcademicCourse.admission_deadline >= today,
+            )
+            .order_by(AcademicCourse.admission_deadline)
+        )
+    ).scalars().all()
+
+    return APIResponse(
+        success=True,
+        message=f"Retrieved {len(courses)} approved admission deadlines",
+        data=[
+            AdmissionDeadlineItem(
+                id=course.id,
+                name=course.admission_deadline_name,
+                deadline_date=course.admission_deadline,
+                course_name=course.course_name,
+                source_document=course.source_document,
+                source_page=course.source_page,
+            )
+            for course in courses
+        ],
+    )
+
+
 @router.post(
     "",
     response_model=APIResponse[CollegeResponse],
@@ -220,19 +299,52 @@ async def create_college(
 async def get_college_asset(
     college_id: uuid.UUID,
     filename: str,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    session: AsyncSession = Depends(get_db),
 ):
-    """Safely serves uploaded logos, cover images, favicons, and accreditation documents."""
+    """Serve referenced public branding assets and protect approval documents."""
     # Prevent directory traversal attacks
     safe_filename = Path(filename).name
     if safe_filename != filename or ".." in filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid asset filename.")
 
-    asset_path = Path("storage/college-assets") / str(college_id) / safe_filename
-    if not asset_path.is_file():
+    college_result = await session.execute(select(College).where(College.id == college_id))
+    college = college_result.scalar_one_or_none()
+    if not college:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="College not found.")
+
+    is_approval_document = safe_filename.lower().endswith(".pdf")
+    referenced_urls = (
+        [college.approval_document_url]
+        if is_approval_document
+        else [college.logo_url, college.cover_image_url, college.favicon_url]
+    )
+    if not any(
+        value and Path(value.split("?", 1)[0]).name == safe_filename
+        for value in referenced_urls
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
 
+    if is_approval_document:
+        if current_user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+        if current_user.role != "SUPER_ADMIN":
+            if current_user.role != "COLLEGE_ADMIN":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Approval document access denied.")
+            await TenantService(session).validate_user_access_to_college(current_user, college_id)
+
+    try:
+        asset_bytes = await document_storage_service.get_profile_asset_bytes(
+            college_id=college_id,
+            filename=safe_filename,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="College asset storage is unavailable.") from exc
+
     # Determine media type
-    ext = asset_path.suffix.lower()
+    ext = Path(safe_filename).suffix.lower()
     media_types = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
@@ -245,7 +357,60 @@ async def get_college_asset(
     }
     media_type = media_types.get(ext, "application/octet-stream")
 
-    return FileResponse(path=str(asset_path), media_type=media_type)
+    response_headers = {"X-Content-Type-Options": "nosniff"}
+    if is_approval_document:
+        response_headers["Cache-Control"] = "private, no-store"
+    return Response(
+        content=asset_bytes,
+        media_type=media_type,
+        headers=response_headers,
+    )
+
+
+@router.get(
+    "/gallery-assets/{college_id}/{filename}",
+    summary="Serve an approved public college gallery image",
+)
+async def get_college_gallery_asset(
+    college_id: uuid.UUID,
+    filename: str,
+    session: AsyncSession = Depends(get_db),
+):
+    safe_filename = Path(filename).name
+    if safe_filename != filename or ".." in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid asset filename.")
+
+    # Publicly serve only images explicitly approved and published in this tenant.
+    await set_rls_context(session, college_id=college_id)
+    public_url = f"/api/v1/colleges/gallery-assets/{college_id}/{safe_filename}"
+    row = await session.scalar(
+        select(CollegeGalleryImage).where(
+            CollegeGalleryImage.college_id == college_id,
+            CollegeGalleryImage.image_url == public_url,
+            CollegeGalleryImage.verification_status == "APPROVED",
+            CollegeGalleryImage.is_active.is_(True),
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Published gallery image not found.")
+
+    extension = Path(safe_filename).suffix.lower()
+    media_type = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}.get(extension)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Published gallery image not found.")
+    storage_path = f"assets/{college_id}/gallery/{safe_filename}"
+    try:
+        image_bytes = await document_storage_service.get_file_bytes(college_id, storage_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Published gallery image not found.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Gallery storage is unavailable.") from exc
+
+    return Response(
+        content=image_bytes,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.patch(

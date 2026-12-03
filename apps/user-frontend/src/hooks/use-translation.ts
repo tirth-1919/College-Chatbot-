@@ -5,21 +5,40 @@ import en from "@/locales/en.json";
 import hi from "@/locales/hi.json";
 import gu from "@/locales/gu.json";
 
-export type SupportedLanguage = "en" | "hi" | "gu";
+export type SupportedLanguage = "en" | "hi" | "gu" | "hinglish";
 
 const translations: Record<SupportedLanguage, any> = {
   en,
   hi,
   gu,
+  hinglish: en,
 };
+
+function detectBrowserLanguage(): SupportedLanguage {
+  const browserLanguages =
+    typeof navigator === "undefined"
+      ? []
+      : navigator.languages?.length
+        ? navigator.languages
+        : [navigator.language];
+  for (const language of browserLanguages) {
+    const normalized = language.toLowerCase();
+    if (normalized.startsWith("hi")) return "hi";
+    if (normalized.startsWith("gu")) return "gu";
+    if (normalized.startsWith("en")) return "en";
+  }
+  return "en";
+}
 
 export function useTranslation() {
   const [lang, setLang] = useState<SupportedLanguage>("en");
 
   useEffect(() => {
     const saved = localStorage.getItem("preferred_language") as SupportedLanguage;
-    if (saved && ["en", "hi", "gu"].includes(saved)) {
+    if (saved && ["en", "hi", "gu", "hinglish"].includes(saved)) {
       setLang(saved);
+    } else {
+      setLang(detectBrowserLanguage());
     }
   }, []);
 
@@ -32,7 +51,7 @@ export function useTranslation() {
   useEffect(() => {
     const handleLangChange = () => {
       const saved = localStorage.getItem("preferred_language") as SupportedLanguage;
-      if (saved && ["en", "hi", "gu"].includes(saved)) {
+      if (saved && ["en", "hi", "gu", "hinglish"].includes(saved)) {
         setLang(saved);
       }
     };

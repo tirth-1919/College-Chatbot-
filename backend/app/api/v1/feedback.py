@@ -46,13 +46,16 @@ async def submit_feedback(
     session_res = await session.execute(session_stmt)
     chat_session = session_res.scalar_one_or_none()
 
-    resolved_college_id = req.college_id or (chat_session.college_id if chat_session else None)
-    if not resolved_college_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not resolve college institution.")
+    if not chat_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced chat session not found.")
+    if message.sender_role.lower() != "assistant":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Feedback can only be submitted for assistant answers.")
+    if req.college_id is not None and req.college_id != chat_session.college_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Feedback college does not match the answer's institution.")
 
     feedback = Feedback(
         id=uuid.uuid4(),
-        college_id=resolved_college_id,
+        college_id=chat_session.college_id,
         message_id=req.message_id,
         session_id=message.session_id,
         user_id=current_user.id if current_user else None,

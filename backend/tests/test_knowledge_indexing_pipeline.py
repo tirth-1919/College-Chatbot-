@@ -17,6 +17,22 @@ from app.services.pdf_processor import PDFProcessor, format_table_cells_to_markd
 from app.services.rag_service import RAGService
 
 
+@pytest.fixture(autouse=True)
+def isolate_pipeline_tests_from_managed_pattern_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.find_managed_injection_match",
+        AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def isolate_pipeline_tests_from_managed_pattern_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.find_managed_injection_match",
+        AsyncMock(return_value=None),
+    )
+
+
 def _result_with_scalar(value):
     result = MagicMock()
     result.scalar_one_or_none.return_value = value
@@ -123,6 +139,7 @@ async def test_document_indexing_uses_extracted_page_fields_and_stages_fact_and_
     assert chunk.status == "PENDING_REVIEW"
     assert chunk.is_active is False
     assert chunk.chunk_metadata["original_filename"] == document.original_filename
+    assert chunk.chunk_metadata["embedding_model"] == "gemini-embedding-001"
     assert fact.college_id == college_id
     assert fact.source_id == document_id
     assert fact.verification_status == "PENDING"
@@ -183,11 +200,20 @@ async def test_document_processing_saves_ordered_paragraphs_and_indexes_before_r
     page_session.execute = AsyncMock()
     page_session.get = AsyncMock(return_value=document)
     page_session.commit = AsyncMock()
+    indexing_status_session = MagicMock()
+    indexing_status_session.get = AsyncMock(return_value=document)
+    indexing_status_session.commit = AsyncMock()
     indexing_session = MagicMock()
     final_session = MagicMock()
     final_session.get = AsyncMock(return_value=document)
     final_session.commit = AsyncMock()
-    sessions = [initial_session, page_session, indexing_session, final_session]
+    sessions = [
+        initial_session,
+        page_session,
+        indexing_status_session,
+        indexing_session,
+        final_session,
+    ]
 
     @asynccontextmanager
     async def isolated_tenant_session(**_kwargs):
@@ -401,7 +427,7 @@ async def test_answer_context_combines_cited_sources_and_uses_fallback_without_e
     )
     rag = RAGService()
     ai_response = {
-        "text": "The website describes online forms and the prospectus lists required documents.",
+        "text": "AIT admission forms are submitted online. The prospectus lists transcripts and identity documents.",
         "provider": "GEMINI",
         "model": "test-model",
         "prompt_tokens": 1,
@@ -411,12 +437,14 @@ async def test_answer_context_combines_cited_sources_and_uses_fallback_without_e
 
     async def capture_ai_response(**kwargs):
         captured_context.extend(kwargs["context_chunks"])
-        return ai_response
+        response = dict(ai_response)
+        response["text"] = " ".join(item["text"] for item in kwargs["context_chunks"])
+        return response
 
     with (
         patch.object(rag, "get_recent_conversation_context", new=AsyncMock(return_value=[])),
         patch("app.services.rag_service.ai_provider_service.generate_response", new=capture_ai_response),
-        patch.object(rag, "retrieve_relevant_chunks", new=AsyncMock(return_value=[(website, 0.9), (pdf, 0.85)])),
+        patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=[(website, 0.9), (pdf, 0.85)])),
     ):
         combined = await rag.answer_question(
             college_id=ait_id,
@@ -443,7 +471,7 @@ async def test_answer_context_combines_cited_sources_and_uses_fallback_without_e
             patch("app.services.rag_service.ai_provider_service.generate_response", new=capture_ai_response),
             patch.object(
                 rag,
-                "retrieve_relevant_chunks",
+                "_retrieve_candidate_chunks",
                 new=AsyncMock(return_value=[(source_chunk, 0.9)]),
             ),
         ):
@@ -460,7 +488,7 @@ async def test_answer_context_combines_cited_sources_and_uses_fallback_without_e
         patch.object(rag, "get_recent_conversation_context", new=AsyncMock(return_value=[])),
         patch("app.services.rag_service.settings.AI_GENERAL_ANSWERING_ENABLED", True),
         patch("app.services.rag_service.ai_provider_service.generate_response", new=capture_ai_response),
-        patch.object(rag, "retrieve_relevant_chunks", new=AsyncMock(return_value=[])),
+        patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=[])),
     ):
         fallback = await rag.answer_question(
             college_id=ait_id,

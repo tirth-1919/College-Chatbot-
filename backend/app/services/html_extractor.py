@@ -167,11 +167,26 @@ def parse_and_clean_html(
     # Preserve meaningful image metadata before decorative DOM cleanup.
     image_candidates: List[Dict[str, str]] = []
     seen_images: Set[str] = set()
-    for image in soup.find_all("img", src=True):
-        src = normalize_url(image.get("src", "").strip(), page_url)
-        alt = (image.get("alt") or "").strip()
-        if not src or src in seen_images or re.search(r"(logo|icon|avatar|sprite|tracking|pixel|banner-ad)", src + " " + alt, re.I):
+    def add_image_candidate(raw_src: str, title: str = "", description: str = ""):
+        src = normalize_url(raw_src.strip(), page_url)
+        if not src or src in seen_images or not src.startswith(("https://", "http://")):
+            return
+        if re.search(r"(logo|icon|avatar|sprite|tracking|pixel|banner-ad)", src + " " + title, re.I):
+            return
+        seen_images.add(src)
+        image_candidates.append({"url": src, "title": title[:255], "description": description[:500]})
+
+    for image in soup.find_all("img"):
+        raw_src = next((image.get(attr) for attr in (
+            "src", "data-src", "data-lazy-src", "data-original", "data-image", "data-full-src"
+        ) if image.get(attr)), None)
+        if not raw_src and image.get("srcset"):
+            raw_src = image.get("srcset").split(",")[0].strip().split(" ")[0]
+        if not raw_src and image.get("data-srcset"):
+            raw_src = image.get("data-srcset").split(",")[0].strip().split(" ")[0]
+        if not raw_src:
             continue
+        alt = (image.get("alt") or "").strip()
         width = image.get("width")
         height = image.get("height")
         try:
@@ -184,10 +199,17 @@ def parse_and_clean_html(
         if parent:
             caption_tag = parent.find("figcaption") or parent.find("p")
             caption = caption_tag.get_text(" ", strip=True)[:500] if caption_tag else ""
-        if not alt and not caption:
-            continue
-        seen_images.add(src)
-        image_candidates.append({"url": src, "title": alt or caption[:255], "description": caption})
+        add_image_candidate(raw_src, alt or caption or title, caption)
+
+    # Some institutional pages expose their representative image only through
+    # social metadata or a link relation; those are useful candidates but remain
+    # pending admin review and are still domain-checked by the crawler.
+    for meta in soup.find_all("meta", attrs={"content": True}):
+        key = (meta.get("property") or meta.get("name") or "").strip().lower()
+        if key in {"og:image", "og:image:url", "twitter:image", "twitter:image:src"}:
+            add_image_candidate(meta.get("content", ""), title, meta.get("alt", ""))
+    for image_link in soup.find_all("link", href=True, rel=lambda val: val and "image_src" in val):
+        add_image_candidate(image_link["href"], title)
 
     # 5. Extract Headings Hierarchy
     headings: List[Dict[str, str]] = []

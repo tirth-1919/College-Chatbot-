@@ -21,6 +21,15 @@ from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def isolate_answering_tests_from_managed_pattern_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.find_managed_injection_match",
+        AsyncMock(return_value=None),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
@@ -106,7 +115,9 @@ async def test_college_info_found_returns_verified_answer_with_citations():
     rag = RAGService()
 
     scored_chunks = [(chunk, 0.92)]
-    with patch.object(rag, "retrieve_relevant_chunks", return_value=scored_chunks), \
+    # answer_question applies evidence selection after raw vector retrieval;
+    # mock that boundary rather than the obsolete pre-refactor convenience method.
+    with patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=scored_chunks)), \
          patch.object(rag, "get_recent_conversation_context", return_value=[]), \
          patch("app.services.rag_service.ai_provider_service") as mock_ai:
 
@@ -132,6 +143,54 @@ async def test_college_info_found_returns_verified_answer_with_citations():
     assert result["answer_source_type"] in ("OFFICIAL_WEBSITE", "ADMIN_VERIFIED")
     assert result["is_verified"] is True
     assert len(result["source_citations"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_domain_spelling_correction_only_changes_retrieval_query(caplog):
+    """Correct known typos for retrieval while preserving the student's prompt."""
+    import logging
+
+    from app.services.rag_service import RAGService
+
+    original_query = "What is the admisson deadine?"
+    college_id = uuid.uuid4()
+    rag = RAGService()
+    retrieval = AsyncMock(return_value=[])
+    mock_session = AsyncMock()
+
+    with patch.object(rag, "_retrieve_candidate_chunks", new=retrieval), \
+         patch.object(rag, "get_recent_conversation_context", return_value=[]), \
+         patch("app.services.rag_service.ai_provider_service") as mock_ai:
+        mock_ai.generate_response = AsyncMock(return_value={
+            "text": "Please check the official admissions page.",
+            "provider": "GEMINI",
+            "model": "gemini-1.5-flash",
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "latency_ms": 1,
+            "fallback_reason": None,
+            "attempt_count": 1,
+        })
+
+        with caplog.at_level(logging.INFO, logger="app.services.rag_service"):
+            await rag.answer_question(
+                college_id=college_id,
+                query=original_query,
+                session=mock_session,
+            )
+
+    assert retrieval.await_args.kwargs["query"] == "What is the admission deadline?"
+    assert mock_ai.generate_response.await_args_list[0].kwargs["prompt"] == original_query
+    correction_log = next(
+        record
+        for record in caplog.records
+        if record.message == "Applied college-domain spelling corrections"
+    )
+    assert correction_log.corrected_terms == [
+        {"original": "admisson", "corrected": "admission"},
+        {"original": "deadine", "corrected": "deadline"},
+    ]
+    assert original_query not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -672,8 +731,8 @@ async def test_all_gemini_models_fail():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_all_gemini_fail_first_openai_succeeds():
-    """Test 10: All Gemini fail, first OpenAI model succeeds."""
+async def test_all_gemini_fail_does_not_fall_back_to_openai():
+    """Configured Gemini failures must not invoke an unapproved provider."""
     from app.services.ai_provider_service import AIProviderService
 
     svc = AIProviderService()
@@ -729,12 +788,13 @@ async def test_all_gemini_fail_first_openai_succeeds():
             context_chunks=[],
         )
 
-    assert result["provider"] == "OPENAI"
+    assert result["provider"] == "UNAVAILABLE"
+    mock_openai_cls.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_first_openai_fails_second_openai_succeeds():
-    """Test 11: First OpenAI model fails, second succeeds."""
+async def test_openai_is_not_called_after_gemini_failure():
+    """OpenAI keys in the environment do not enable non-Gemini requests."""
     from app.services.ai_provider_service import AIProviderService
 
     svc = AIProviderService()
@@ -796,8 +856,9 @@ async def test_first_openai_fails_second_openai_succeeds():
             context_chunks=[],
         )
 
-    assert result["provider"] == "OPENAI"
-    assert result["model"] == "gpt-4o"
+    assert result["provider"] == "UNAVAILABLE"
+    assert call_count["n"] == 0
+    mock_openai_cls.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -862,8 +923,8 @@ async def test_all_gemini_and_openai_fail():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_all_gemini_openai_fail_xkiro_succeeds():
-    """Test 13: Gemini+OpenAI all fail, xKiro succeeds."""
+async def test_xkiro_is_not_called_after_gemini_failure():
+    """xKiro configuration does not enable non-Gemini requests."""
     from app.services.ai_provider_service import AIProviderService
 
     svc = AIProviderService()
@@ -925,7 +986,9 @@ async def test_all_gemini_openai_fail_xkiro_succeeds():
             context_chunks=[],
         )
 
-    assert result["provider"] == "XKIRO"
+    assert result["provider"] == "UNAVAILABLE"
+    assert mock_client.post.await_count == 1
+    assert "generativelanguage.googleapis.com" in mock_client.post.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -1688,7 +1751,7 @@ def test_ait_rcti_tenant_isolation_enforced():
 
 @pytest.mark.asyncio
 async def test_unauthorized_session_access_rejected():
-    """Test 29: Session owned by user_a, request by user_b → 403 HTTPException."""
+    """Test 29: Cross-user session access is concealed with a 404 response."""
     from fastapi import HTTPException
     from app.api.v1.chat import _assert_session_ownership
     from app.models.chat import ChatSession
@@ -1707,7 +1770,8 @@ async def test_unauthorized_session_access_rejected():
     with pytest.raises(HTTPException) as exc_info:
         _assert_session_ownership(session, user_b)
 
-    assert exc_info.value.status_code == 403
+    # Returning 404 avoids confirming that another user's session exists.
+    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1824,3 +1888,33 @@ async def test_provider_failure_does_not_create_false_successful_chat_record():
     assert result["source_citations"] == []
     assert "unavailable" in result["answer_text"].lower() or "unable" in result["answer_text"].lower()
     assert "all_providers_failed" not in result["answer_text"]
+
+
+@pytest.mark.asyncio
+async def test_fastest_model_ranking_and_failover_order():
+    """Verify fastest model dynamic ordering ranks low-latency healthy models first and demotes degraded models."""
+    from app.services.provider_health import ProviderHealthTracker
+
+    tracker = ProviderHealthTracker()
+    models = ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"]
+
+    # Record some successes with different latencies
+    # gemini-2.0-flash: 120ms (fastest)
+    await tracker.record_success("GEMINI", "gemini-2.0-flash", 120.0)
+    await tracker.record_success("GEMINI", "gemini-2.0-flash", 130.0)
+
+    # gemini-1.5-flash: 450ms (slower)
+    await tracker.record_success("GEMINI", "gemini-1.5-flash", 450.0)
+
+    # gemini-1.5-pro: degraded with failures
+    await tracker.record_failure("GEMINI", "gemini-1.5-pro", "500 Internal Error", False)
+
+    ordered = await tracker.get_fastest_model_order("GEMINI", models)
+
+    # Fastest healthy model first, followed by slower healthy, and degraded last
+    assert ordered[0] == "gemini-2.0-flash"
+    assert ordered[1] == "gemini-1.5-flash"
+    assert ordered[2] == "gemini-1.5-pro"
+
+    fastest = await tracker.get_fastest_model("GEMINI", models)
+    assert fastest == "gemini-2.0-flash"

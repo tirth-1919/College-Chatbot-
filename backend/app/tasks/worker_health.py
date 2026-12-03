@@ -14,6 +14,7 @@ WORKER_SET_KEY = "college_chatbot:workers:active"
 HEARTBEAT_PREFIX = "college_chatbot:workers:heartbeat:"
 HEARTBEAT_TTL_SECONDS = 12
 HEARTBEAT_INTERVAL_SECONDS = 4
+BEAT_HEARTBEAT_KEY = "college_chatbot:beat:heartbeat"
 
 _lock = threading.Lock()
 _stoppers: dict[str, threading.Event] = {}
@@ -39,6 +40,63 @@ def _write_heartbeat(worker_id: str) -> None:
             client.close()
     except Exception:
         logger.exception("Could not update Celery worker heartbeat")
+
+
+def _beat_heartbeat_loop(stop: threading.Event) -> None:
+    while not stop.is_set():
+        client = None
+        try:
+            client = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_connect_timeout=2)
+            client.setex(BEAT_HEARTBEAT_KEY, HEARTBEAT_TTL_SECONDS, str(os.getpid()))
+        except Exception:
+            logger.exception("Could not update Celery Beat heartbeat")
+        finally:
+            if client:
+                client.close()
+        stop.wait(HEARTBEAT_INTERVAL_SECONDS)
+
+
+def on_beat_init(**_: Any) -> None:
+    """Publish an expiring heartbeat from the Beat scheduler process."""
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=_beat_heartbeat_loop,
+        args=(stop,),
+        name="celery-beat-readiness-heartbeat",
+        daemon=True,
+    )
+    thread.start()
+
+
+def get_celery_health() -> dict[str, Any]:
+    """Read Redis and expiring process heartbeats without changing queue state."""
+    client = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_connect_timeout=2)
+    try:
+        client.ping()
+        workers = []
+        for raw_id in client.smembers(WORKER_SET_KEY):
+            worker_id = raw_id.decode() if isinstance(raw_id, bytes) else str(raw_id)
+            ttl = client.ttl(f"{HEARTBEAT_PREFIX}{worker_id}")
+            if ttl and ttl > 0:
+                workers.append(worker_id)
+        beat_ttl = client.ttl(BEAT_HEARTBEAT_KEY)
+        beat_online = bool(beat_ttl and beat_ttl > 0)
+        return {
+            "redis": "CONNECTED",
+            "worker_status": "CONNECTED" if workers else "DEGRADED",
+            "workers_online": len(workers),
+            "beat_status": "CONNECTED" if beat_online else "NOT VERIFIED",
+        }
+    except Exception:
+        logger.exception("Could not read Redis/Celery health state")
+        return {
+            "redis": "DISCONNECTED",
+            "worker_status": "DISCONNECTED",
+            "workers_online": 0,
+            "beat_status": "NOT VERIFIED",
+        }
+    finally:
+        client.close()
 
 
 def on_worker_ready(sender: Any = None, **_: Any) -> None:

@@ -201,6 +201,37 @@ class UnansweredQuestionItem(BaseModel):
     sample_session_id: Optional[uuid.UUID] = None
 
 
+class IntentCategoryCount(BaseModel):
+    intent: str
+    question_count: int = Field(ge=0)
+    percentage: float = Field(ge=0.0, le=100.0)
+
+
+class CollegeIntentAnalyticsResponse(BaseModel):
+    college_id: uuid.UUID
+    time_range: str
+    total_questions: int = Field(ge=0)
+    categories: List[IntentCategoryCount]
+
+
+class UsageHeatmapCell(BaseModel):
+    weekday: int = Field(ge=0, le=6)
+    hour: int = Field(ge=0, le=23)
+    question_count: int = Field(ge=0)
+
+
+class AnswerQualityAnalyticsResponse(BaseModel):
+    """Platform-wide aggregate of sampled answer-quality evaluation scores."""
+
+    time_range: str
+    evaluated_answers: int = Field(ge=0)
+    average_relevance_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    average_completeness_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    evidence_supported_answers: int = Field(ge=0)
+    average_evidence_support_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    evaluator_version: str
+
+
 class AIUsageMetrics(BaseModel):
     """AI token and latency telemetry metrics."""
 
@@ -213,7 +244,8 @@ class AIUsageMetrics(BaseModel):
     completion_tokens: int
     average_latency_ms: float
     fallback_rate_percent: float
-    estimated_cost_usd: float
+    # Provider-specific pricing cannot be derived from the current telemetry.
+    estimated_cost_usd: Optional[float] = None
 
 
 class CollegeAnalyticsDetailResponse(BaseModel):
@@ -230,11 +262,22 @@ class CollegeAnalyticsDetailResponse(BaseModel):
     knowledge_records_count: int
     published_chunks_count: int
     pending_reviews_count: int
-    daily_query_trend: List[Dict[str, Any]] = []
-    category_distribution: Dict[str, int] = {}
-    source_distribution: Dict[str, int] = {}
-    frequent_questions: List[QuestionFrequencyItem] = []
-    unanswered_questions: List[UnansweredQuestionItem] = []
+    daily_query_trend: List[Dict[str, Any]] = Field(default_factory=list)
+    category_distribution: Dict[str, int] = Field(default_factory=dict)
+    source_distribution: Dict[str, int] = Field(default_factory=dict)
+    peak_usage_heatmap: List[UsageHeatmapCell] = Field(default_factory=list)
+    engagement_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    returning_student_rate: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    multi_turn_session_rate: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    feedback_participation_rate: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    engagement_active_students: int = 0
+    rag_grounded_answer_rate: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    rag_grounded_answers: int = 0
+    rag_assistant_answers: int = 0
+    rag_health_status: str = "NO_DATA"
+    knowledge_suggestions: List[str] = Field(default_factory=list)
+    frequent_questions: List[QuestionFrequencyItem] = Field(default_factory=list)
+    unanswered_questions: List[UnansweredQuestionItem] = Field(default_factory=list)
 
 
 class PlatformAnalyticsResponse(BaseModel):
@@ -253,6 +296,7 @@ class PlatformAnalyticsResponse(BaseModel):
     total_crawled_pages: int
     open_support_tickets: int
     ai_metrics: AIUsageMetrics
+    source_distribution: Dict[str, int] = {}
     top_active_colleges: List[Dict[str, Any]] = []
     daily_volume_trend: List[Dict[str, Any]] = []
 

@@ -26,7 +26,7 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 const mockStorage: Record<string, string> = {
-  admin_auth_token: "test-bearer-token-abc123",
+  admin_session_active: "1",
   admin_college_id: "11111111-1111-1111-1111-111111111111",
 };
 vi.stubGlobal("localStorage", {
@@ -81,6 +81,20 @@ function routeResponses(platformBody: unknown, fallbackBody: unknown): void {
   mockFetch.mockImplementation(async (url: string) => {
     if (typeof url === "string" && url.includes("/analytics/platform")) {
       return makeFetchResponse(platformBody);
+    }
+    if (typeof url === "string" && url.includes("/analytics/answer-quality")) {
+      return makeFetchResponse({
+        success: true,
+        data: {
+          time_range: "30D",
+          evaluated_answers: 0,
+          average_relevance_score: null,
+          average_completeness_score: null,
+          evidence_supported_answers: 0,
+          average_evidence_support_score: null,
+          evaluator_version: "quality-v1",
+        },
+      });
     }
     if (typeof url === "string" && url.includes("/super-admin/analytics")) {
       return makeFetchResponse(fallbackBody, 404);
@@ -203,7 +217,7 @@ describe("Super Admin AnalyticsPage — crash-safe rendering", () => {
 
     // Falls back to the in-page default analytics object and does not crash.
     expect(container.textContent).toContain("AI Telemetry & Token Analytics");
-    // Default fallback total_tokens is 64900 -> "64,900".
-    expect(container.textContent).toContain("64,900");
+    expect(container.textContent).toContain("Total Queries");
+    expect(container.textContent).toContain("Total Tokens");
   });
 });

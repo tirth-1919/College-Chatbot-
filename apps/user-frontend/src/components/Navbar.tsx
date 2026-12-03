@@ -24,12 +24,14 @@ export function Navbar() {
   return (
     <nav className="border-b border-[#2A2A30] bg-[#111114]/80 backdrop-blur-md sticky top-0 z-50">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-        <Link href="/" className="flex items-center gap-2">
-          <div className="h-9 w-9 rounded-lg bg-[#6366F1] flex items-center justify-center text-white font-bold">
-            <GraduationCap className="h-5 w-5" />
-          </div>
+        <Link href="/" className="flex items-center gap-2.5">
+          <img
+            src="/logo-icon.png"
+            alt="AI FAQ Chat Bot Logo"
+            className="h-9 w-9 object-contain drop-shadow-sm transition-transform hover:scale-105"
+          />
           <span className="font-semibold text-lg text-[#F5F5F5] tracking-tight">
-            AI FAQ Colleges Chatbot
+            AI FAQ Chat Bot
           </span>
         </Link>
 

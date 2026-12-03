@@ -14,6 +14,8 @@ export function StatusBadge({ status, size = "sm" }: StatusBadgeProps) {
 
   if (
     norm === "APPROVED" ||
+    norm === "PUBLISHED" ||
+    norm === "ADMIN_VERIFIED" ||
     norm === "ACTIVE" ||
     norm === "HEALTHY" ||
     norm === "RESOLVED" ||
@@ -25,7 +27,11 @@ export function StatusBadge({ status, size = "sm" }: StatusBadgeProps) {
     norm === "PENDING" ||
     norm === "RUNNING" ||
     norm === "IN_PROGRESS" ||
-    norm === "OPEN"
+    norm === "OPEN" ||
+    norm === "PROCESSING" ||
+    norm === "INDEXING" ||
+    norm === "PENDING_REVIEW" ||
+    norm === "QUEUED"
   ) {
     colorClasses = "bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/20";
   } else if (
@@ -48,7 +54,7 @@ export function StatusBadge({ status, size = "sm" }: StatusBadgeProps) {
       className={`inline-flex items-center font-medium rounded-full border ${sizeClasses} ${colorClasses}`}
     >
       <span className="w-1.5 h-1.5 rounded-full mr-1.5 bg-current opacity-80" />
-      {norm}
+      {norm.replaceAll("_", " ")}
     </span>
   );
 }

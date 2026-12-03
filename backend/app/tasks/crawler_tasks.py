@@ -1,15 +1,12 @@
 """Celery Website Crawler Task Definitions.
 
-Dispatches asynchronous website crawling jobs to worker processes
-with tenant isolation and automatic local background fallback.
+Dispatches asynchronous website crawling jobs to durable worker processes
+with tenant isolation.
 """
 
-import asyncio
 import logging
 from typing import Optional
 import uuid
-
-from fastapi import BackgroundTasks
 
 from app.services.crawler_service import crawler_service
 from app.tasks.celery_app import celery_app
@@ -19,13 +16,14 @@ logger = logging.getLogger("college_chatbot.tasks.crawler")
 
 
 @celery_app.task(name="app.tasks.crawler_tasks.run_website_crawl_job", bind=True, max_retries=1)
-def run_website_crawl_job(self, job_id_str: str, college_id_str: str, source_id_str: str):
+def run_website_crawl_job(self, job_id_str: str, college_id_str: str, source_id_str: str, user_id_str: Optional[str] = None):
     """Celery background worker entry point for website crawling."""
     logger.info("Executing Celery crawl task: job=%s, college=%s", job_id_str, college_id_str)
     try:
         job_id = uuid.UUID(job_id_str)
         college_id = uuid.UUID(college_id_str)
         source_id = uuid.UUID(source_id_str)
+        user_id = uuid.UUID(user_id_str) if user_id_str else None
 
         # Run the async crawl coroutine on the worker's single persistent event
         # loop (shared with document_tasks) instead of asyncio.run().  asyncio.run()
@@ -41,6 +39,7 @@ def run_website_crawl_job(self, job_id_str: str, college_id_str: str, source_id_
                 job_id=job_id,
                 college_id=college_id,
                 source_id=source_id,
+                **({"user_id": user_id} if user_id else {}),
             )
         )
         return result
@@ -49,48 +48,36 @@ def run_website_crawl_job(self, job_id_str: str, college_id_str: str, source_id_
         raise self.retry(exc=exc, countdown=30)
 
 
-async def _run_async_crawler(job_id: uuid.UUID, college_id: uuid.UUID, source_id: uuid.UUID):
-    """Local asynchronous fallback runner when Redis/Celery is unavailable."""
-    try:
-        await crawler_service.execute_crawl_job(job_id, college_id, source_id)
-    except Exception as e:
-        logger.error("Local background crawl task encountered error: %s", str(e), exc_info=True)
-
-
 def dispatch_crawl_job(
     job_id: uuid.UUID,
     college_id: uuid.UUID,
     source_id: uuid.UUID,
-    background_tasks: Optional[BackgroundTasks] = None,
+    user_id: Optional[uuid.UUID] = None,
 ) -> str:
-    """Dispatches crawl job via Celery broker if available, or falls back to FastAPI BackgroundTasks.
+    """Dispatch a crawl only to the durable Celery queue.
 
     Returns:
-        Execution mode string: "CELERY" or "LOCAL_ASYNC"
+        Execution mode string: "CELERY" or "UNAVAILABLE"
     """
     job_id_str = str(job_id)
     college_id_str = str(college_id)
     source_id_str = str(source_id)
+    user_id_str = str(user_id) if user_id else None
 
     try:
         # Attempt to queue into Celery
-        run_website_crawl_job.delay(job_id_str, college_id_str, source_id_str)
+        if user_id_str:
+            run_website_crawl_job.delay(job_id_str, college_id_str, source_id_str, user_id_str)
+        else:
+            run_website_crawl_job.delay(job_id_str, college_id_str, source_id_str)
         logger.info("Dispatched crawl job %s to Celery queue", job_id_str)
         return "CELERY"
     except Exception as err:
-        logger.warning(
-            "Celery broker unavailable (%s). Falling back to direct async execution for job %s",
-            str(err),
+        logger.error(
+            "Celery dispatch failed for crawl job %s (%s). No in-process fallback will run.",
             job_id_str,
+            type(err).__name__,
+            exc_info=True,
         )
-        if background_tasks:
-            background_tasks.add_task(
-                _run_async_crawler, job_id, college_id, source_id
-            )
-        else:
-            # Fallback fire-and-forget task
-            asyncio.create_task(
-                _run_async_crawler(job_id, college_id, source_id)
-            )
-        return "LOCAL_ASYNC"
+        return "UNAVAILABLE"
 

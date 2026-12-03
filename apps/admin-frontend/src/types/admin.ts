@@ -26,8 +26,12 @@ export interface DashboardStats {
   total_queries: number;
   total_documents: number;
   ai_success_rate: number;
-  storage_used_mb: number;
+  storage_used_mb: number | null;
   monthly_jobs: number;
+  supabase_storage_mb: number | null;
+  supabase_object_count: number | null;
+  vector_storage_mb: number | null;
+  vector_count: number | null;
 }
 
 export interface RecentCollege {
@@ -144,10 +148,30 @@ export interface AIProviderConfig {
 export interface AIProviderTestResult {
   provider_name: string;
   model_name: string;
-  status: "SUCCESS" | "FAILED";
+  status: "SUCCESS" | "FAILED" | "UNAVAILABLE";
   latency_ms: number;
   message: string;
   timestamp: string;
+}
+
+export interface GeminiModelHealth {
+  provider: "GEMINI";
+  model: string;
+  status: "UNKNOWN" | "HEALTHY" | "DEGRADED" | "DOWN";
+  success_count_24h: number;
+  failure_count_24h: number;
+  average_latency_ms?: number | null;
+  last_checked_at?: string | null;
+}
+
+export interface PromptInjectionPatternVersion {
+  id: string;
+  pattern_key: string;
+  version: number;
+  pattern_text: string;
+  is_active: boolean;
+  created_by?: string | null;
+  created_at: string;
 }
 
 export interface UsageAnalytics {
@@ -157,13 +181,24 @@ export interface UsageAnalytics {
   completion_tokens: number;
   average_latency_ms: number;
   fallback_rate_percent: number;
-  estimated_cost_usd: number;
+  estimated_cost_usd: number | null;
   top_colleges: Array<{
     name: string;
     queries: number;
-    tokens: number;
+    tokens?: number;
     percent: number;
   }>;
+  source_distribution?: Record<string, number>;
+}
+
+export interface AnswerQualityAnalytics {
+  time_range: string;
+  evaluated_answers: number;
+  average_relevance_score: number | null;
+  average_completeness_score: number | null;
+  evidence_supported_answers: number;
+  average_evidence_support_score: number | null;
+  evaluator_version: string;
 }
 
 export interface JobOverview {
@@ -206,11 +241,14 @@ export interface SupportTicket {
 }
 
 export interface PlatformHealth {
-  status: "HEALTHY" | "DEGRADED" | "CRITICAL";
+  status: "HEALTHY" | "DEGRADED" | "CRITICAL" | "NOT VERIFIED";
   database: Record<string, any>;
   redis_broker: Record<string, any>;
   supabase_storage: Record<string, any>;
   celery_workers: Record<string, any>;
+  smtp: Record<string, any>;
+  ocr: Record<string, any>;
+  gemini: Record<string, any>;
   timestamp: string;
 }
 

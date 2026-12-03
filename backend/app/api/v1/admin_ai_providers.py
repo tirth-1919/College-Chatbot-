@@ -80,6 +80,14 @@ class ConfigSummaryResponse(BaseModel):
     # API keys deliberately omitted
 
 
+class AutoSelectFastestResponse(BaseModel):
+    message: str
+    active_gemini_priority: List[str]
+    active_openai_priority: List[str]
+    fastest_gemini_model: Optional[str]
+    fastest_openai_model: Optional[str]
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -199,4 +207,33 @@ async def update_provider_config(
         ai_cooldown_seconds=settings.AI_COOLDOWN_SECONDS,
         ai_circuit_breaker_threshold=settings.AI_CIRCUIT_BREAKER_THRESHOLD,
         ai_general_answering_enabled=settings.AI_GENERAL_ANSWERING_ENABLED,
+    )
+
+
+@router.post(
+    "/auto-select-fastest",
+    response_model=AutoSelectFastestResponse,
+    summary="Automatically switch model priorities to the fastest healthy models",
+)
+async def auto_select_fastest_models(
+    current_user: User = Depends(require_college_admin),
+) -> AutoSelectFastestResponse:
+    """Evaluates telemetry across all models and automatically reorders priority so the fastest respond first."""
+    gemini_fastest = await provider_health_tracker.get_fastest_model_order("GEMINI", settings.gemini_model_list)
+    openai_fastest = await provider_health_tracker.get_fastest_model_order("OPENAI", settings.openai_model_list)
+
+    if gemini_fastest:
+        settings.GEMINI_MODEL_PRIORITY = ",".join(gemini_fastest)
+    if openai_fastest:
+        settings.OPENAI_MODEL_PRIORITY = ",".join(openai_fastest)
+
+    top_gemini = gemini_fastest[0] if gemini_fastest else None
+    top_openai = openai_fastest[0] if openai_fastest else None
+
+    return AutoSelectFastestResponse(
+        message=f"Automatically switched priorities. Fastest Gemini: {top_gemini or 'N/A'}, Fastest OpenAI: {top_openai or 'N/A'}",
+        active_gemini_priority=gemini_fastest,
+        active_openai_priority=openai_fastest,
+        fastest_gemini_model=top_gemini,
+        fastest_openai_model=top_openai,
     )

@@ -38,14 +38,34 @@ export default function SystemHealthPage() {
 
   useEffect(() => {
     fetchHealth();
+    const refreshTimer = window.setInterval(() => {
+      void fetchHealth();
+    }, 30_000);
+    return () => window.clearInterval(refreshTimer);
   }, []);
 
   const data = health || {
-    status: "HEALTHY",
-    database: { status: "CONNECTED", engine: "PostgreSQL 15+", pgvector: "ENABLED" },
-    redis_broker: { status: "RUNNING", port: 6379, pending_tasks: 0 },
-    supabase_storage: { status: "CONNECTED", bucket: "college-documents" },
-    celery_workers: { status: "ACTIVE", workers_online: 4, concurrency: 4 },
+    status: "NOT VERIFIED",
+    database: {
+      status: "UNAVAILABLE",
+      engine: "PostgreSQL 15+",
+      pgvector: "NOT VERIFIED",
+      pgvector_version: null,
+      vector_count: null,
+      vector_storage_mb: null,
+      vector_index_storage_mb: null,
+    },
+    redis_broker: { status: "NOT VERIFIED" },
+    supabase_storage: {
+      status: "UNAVAILABLE",
+      bucket: "college-documents",
+      object_count: null,
+      storage_used_mb: null,
+    },
+    celery_workers: { status: "NOT VERIFIED", workers_online: 0, beat_status: "NOT VERIFIED" },
+    smtp: { status: "NOT VERIFIED" },
+    ocr: { status: "NOT VERIFIED" },
+    gemini: { status: "NOT VERIFIED", configured: false, observed_status: "NOT VERIFIED" },
     timestamp: new Date().toISOString(),
   };
 
@@ -59,7 +79,7 @@ export default function SystemHealthPage() {
             Infrastructure Telemetry & Health Probe
           </h1>
           <p className="text-xs text-[#A1A1AA] mt-1">
-            Real-time status probes for Supabase PostgreSQL, pgvector extensions, Redis broker, Supabase storage, and Celery workers.
+            Read-only checks for PostgreSQL, Storage, Redis, workers, Beat, SMTP, OCR, and observed Gemini health.
           </p>
         </div>
 
@@ -84,7 +104,7 @@ export default function SystemHealthPage() {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-lg font-bold text-[#F5F5F5]">
-                Platform Subsystems Operating Normally
+                {data.status === "HEALTHY" ? "Platform checks are healthy" : "Platform has degraded or unverified checks"}
               </span>
               <StatusBadge status={data.status} />
             </div>
@@ -126,12 +146,27 @@ export default function SystemHealthPage() {
               <span className="font-mono text-[#10B981] font-semibold">{data.database.pgvector}</span>
             </div>
             <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">pgvector Version:</span>
+              <span className="font-mono text-[#F5F5F5]">{data.database.pgvector_version ?? "Unavailable"}</span>
+            </div>
+            <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">Stored Vectors:</span>
+              <span className="font-mono text-[#F5F5F5]">{data.database.vector_count?.toLocaleString() ?? "Unavailable"}</span>
+            </div>
+            <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">Vector Data / Index:</span>
+              <span className="font-mono text-[#F5F5F5]">
+                {data.database.vector_storage_mb == null ? "Unavailable" : `${data.database.vector_storage_mb} MB`}
+                {data.database.vector_index_storage_mb == null ? " / —" : ` / ${data.database.vector_index_storage_mb} MB`}
+              </span>
+            </div>
+            <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Row Level Security (RLS):</span>
-              <span className="font-mono text-[#10B981]">ACTIVE & ENFORCED</span>
+              <span className="font-mono text-[#F5F5F5]">{data.database.rls_enabled_tables == null ? "NOT VERIFIED" : `${data.database.rls_enabled_tables}/${data.database.public_table_count} enabled; ${data.database.rls_forced_tables} forced`}</span>
             </div>
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Query Latency (SELECT 1):</span>
-              <span className="font-mono text-[#F5F5F5]">1.4 ms</span>
+              <span className="font-mono text-[#F5F5F5]">{data.database.latency_ms == null ? "Unavailable" : `${data.database.latency_ms} ms`}</span>
             </div>
           </div>
         </div>
@@ -158,19 +193,19 @@ export default function SystemHealthPage() {
           <div className="divide-y divide-[#1F1F23] text-xs">
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Broker Port:</span>
-              <span className="font-mono text-[#F5F5F5]">{data.redis_broker.port}</span>
+              <span className="font-mono text-[#F5F5F5]">Redis PING</span>
             </div>
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Pending Queue Depth:</span>
-              <span className="font-mono text-[#10B981]">{data.redis_broker.pending_tasks} tasks</span>
+              <span className="font-mono text-[#F5F5F5]">{data.redis_broker.status}</span>
             </div>
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Memory Allocation:</span>
-              <span className="font-mono text-[#F5F5F5]">48.2 MB / 2 GB</span>
+              <span className="font-mono text-[#F5F5F5]">Not measured</span>
             </div>
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Eviction Policy:</span>
-              <span className="font-mono text-[#F5F5F5]">volatile-lru</span>
+              <span className="font-mono text-[#F5F5F5]">Queue health only</span>
             </div>
           </div>
         </div>
@@ -200,8 +235,18 @@ export default function SystemHealthPage() {
               <span className="font-mono text-[#F5F5F5]">{data.supabase_storage.bucket}</span>
             </div>
             <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">Stored Objects:</span>
+              <span className="font-mono text-[#F5F5F5]">{data.supabase_storage.object_count?.toLocaleString() ?? "Unavailable"}</span>
+            </div>
+            <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">Bucket Usage:</span>
+              <span className="font-mono text-[#F5F5F5]">
+                {data.supabase_storage.storage_used_mb == null ? "Unavailable" : `${data.supabase_storage.storage_used_mb} MB`}
+              </span>
+            </div>
+            <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Public URL Exposure:</span>
-              <span className="font-mono text-[#10B981]">DISABLED (Presigned Auth Only)</span>
+              <span className="font-mono text-[#F5F5F5]">Private bucket; API-mediated assets</span>
             </div>
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">File Size Cap:</span>
@@ -239,14 +284,31 @@ export default function SystemHealthPage() {
             <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Thread Concurrency:</span>
               <span className="font-mono text-[#F5F5F5]">
-                {data.celery_workers.concurrency} concurrent tasks
+                Not reported
               </span>
             </div>
             <div className="py-2.5 flex justify-between">
-              <span className="text-[#A1A1AA]">Task Prefetch Multiplier:</span>
-              <span className="font-mono text-[#F5F5F5]">1 (Fair distribution)</span>
+              <span className="text-[#A1A1AA]">Celery Beat Scheduler:</span>
+              <span className="font-mono text-[#F5F5F5]">{data.celery_workers.beat_status || "NOT VERIFIED"}</span>
             </div>
           </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="p-5 rounded-2xl border border-[#2A2A30] bg-[#111114]">
+          <h3 className="text-sm font-semibold text-[#F5F5F5]">SMTP</h3>
+          <p className="mt-2 text-xs text-[#A1A1AA]">Email configuration</p>
+          <div className="mt-3"><StatusBadge status={data.smtp.status} /></div>
+        </div>
+        <div className="p-5 rounded-2xl border border-[#2A2A30] bg-[#111114]">
+          <h3 className="text-sm font-semibold text-[#F5F5F5]">OCR</h3>
+          <p className="mt-2 text-xs text-[#A1A1AA]">Executable found: {data.ocr.executable_found ? "Yes" : "No"}; OCR run not probed</p>
+          <div className="mt-3"><StatusBadge status={data.ocr.status} /></div>
+        </div>
+        <div className="p-5 rounded-2xl border border-[#2A2A30] bg-[#111114]">
+          <h3 className="text-sm font-semibold text-[#F5F5F5]">Gemini</h3>
+          <p className="mt-2 text-xs text-[#A1A1AA]">Observed provider history: {data.gemini.observed_status || "NOT VERIFIED"}; no paid probe sent</p>
+          <div className="mt-3"><StatusBadge status={data.gemini.status} /></div>
         </div>
       </div>
     </div>

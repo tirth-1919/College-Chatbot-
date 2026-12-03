@@ -160,11 +160,12 @@ def test_chat_session_access_requires_exact_user_ownership():
 
     with pytest.raises(HTTPException) as exc:
         _assert_session_ownership(session, None)
-    assert exc.value.status_code == 403
+    assert exc.value.status_code == 404
 
     with pytest.raises(HTTPException) as exc:
         _assert_session_ownership(session, MagicMock(id=uuid.uuid4(), role="STUDENT"))
-    assert exc.value.status_code == 403
+    # Cross-user access is concealed to avoid confirming that a session exists.
+    assert exc.value.status_code == 404
 
     _assert_session_ownership(session, MagicMock(id=owner_id, role="STUDENT"))
 
@@ -179,7 +180,7 @@ def test_anonymous_chat_session_requires_matching_visitor_token():
     _assert_session_ownership(session, None, visitor_token)
     with pytest.raises(HTTPException) as exc:
         _assert_session_ownership(session, None, "another-session-token")
-    assert exc.value.status_code == 403
+    assert exc.value.status_code == 404
 
 
 def test_super_admin_chat_access_requires_authenticated_super_admin_object():

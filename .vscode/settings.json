@@ -19,6 +19,7 @@
 
   // Show debug toolbar always so it's easy to pause/step
   "debug.toolBarLocation": "docked",
-  "python.terminal.useEnvFile": true
+  "python.terminal.useEnvFile": true,
+  "CodeGPT.apiKey": "OpenAI"
 }
 

@@ -161,9 +161,10 @@ async def test_process_website_pages_uses_cleaned_text_payload():
     session = MagicMock()
     list_result = MagicMock()
     list_result.scalars.return_value.all.return_value = [page]
+    retire_result = MagicMock()
     dedupe_result = MagicMock()
     dedupe_result.scalar_one_or_none.return_value = None
-    session.execute = AsyncMock(side_effect=[list_result, dedupe_result])
+    session.execute = AsyncMock(side_effect=[list_result, retire_result, dedupe_result])
     session.commit = AsyncMock()
 
     chunk = SimpleNamespace(
@@ -175,7 +176,8 @@ async def test_process_website_pages_uses_cleaned_text_payload():
         metadata={"source": "website"},
     )
 
-    with patch("app.services.knowledge_service.chunker_service.chunk_content", return_value=[chunk]), \
+    with patch("app.services.knowledge_service.set_rls_context", new=AsyncMock()), \
+         patch("app.services.knowledge_service.chunker_service.chunk_content", return_value=[chunk]), \
          patch("app.services.knowledge_service.embedding_service.get_embedding", new=AsyncMock(return_value=[0.0] * 768)):
         result = await KnowledgeService().process_website_pages(
             college_id=college_id,
@@ -185,7 +187,43 @@ async def test_process_website_pages_uses_cleaned_text_payload():
     assert result["pages_processed"] == 1
     assert result["chunks_created"] == 1
     session.add.assert_called_once()
-    assert session.execute.await_count == 2
+    assert session.execute.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_reindex_replaces_untagged_legacy_embedding_before_review():
+    college_id = uuid.uuid4()
+    page = SimpleNamespace(
+        id=uuid.uuid4(), college_id=college_id, title="Admissions",
+        url="https://example.edu/admissions", crawl_job_id=None,
+        cleaned_text="Official admissions information.", is_stale=False,
+    )
+    legacy = SimpleNamespace(
+        id=uuid.uuid4(), status="STALE", embedding=[0.9] * 768,
+        chunk_metadata={}, source_url=None, category=None, heading=None,
+        chunk_text="Old content", updated_at=None,
+    )
+    session = MagicMock()
+    pages = MagicMock(); pages.scalars.return_value.all.return_value = [page]
+    found = MagicMock(); found.scalar_one_or_none.return_value = legacy
+    session.execute = AsyncMock(side_effect=[pages, MagicMock(), found])
+    session.commit = AsyncMock()
+    chunk = SimpleNamespace(
+        content_hash="same-hash", chunk_text="Official admissions information.",
+        category="ADMISSIONS", heading="Admissions", source_url=page.url, metadata={},
+    )
+    embed = AsyncMock(return_value=[0.25] * 768)
+
+    with patch("app.services.knowledge_service.set_rls_context", new=AsyncMock()), \
+         patch("app.services.knowledge_service.chunker_service.chunk_content", return_value=[chunk]), \
+         patch("app.services.knowledge_service.embedding_service.get_embedding", new=embed):
+        result = await KnowledgeService().process_website_pages(college_id=college_id, session=session)
+
+    embed.assert_awaited_once_with(chunk.chunk_text)
+    assert result["chunks_created"] == 1
+    assert legacy.embedding == [0.25] * 768
+    assert legacy.chunk_metadata["embedding_model"] == "gemini-embedding-001"
+    assert legacy.status == "PENDING_REVIEW" and legacy.is_active is False
 
 
 @pytest.mark.asyncio

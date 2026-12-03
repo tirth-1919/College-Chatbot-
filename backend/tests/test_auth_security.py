@@ -3,9 +3,13 @@
 import time
 import uuid
 import pytest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from fastapi import HTTPException
 from app.security.password import hash_password, verify_password
 from app.security.jwt import create_access_token, decode_token
-from app.middleware.rate_limit import InMemoryRateLimiter
+from app.middleware.rate_limit import InMemoryRateLimiter, rate_limit
+from app.middleware.rate_limit import get_client_ip
 from datetime import timedelta
 
 
@@ -104,4 +108,64 @@ def test_rate_limiter_sliding_window():
     # After window expires, client is allowed again
     time.sleep(2.1)
     assert limiter.is_allowed(client_key, max_requests, window_seconds) is True
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_dependency_uses_shared_redis_and_redacts_client_key():
+    redis_client = SimpleNamespace(eval=AsyncMock(return_value=[1, 0]))
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="192.0.2.10"),
+        url=SimpleNamespace(path="/api/v1/chat/message"),
+        app=SimpleNamespace(state=SimpleNamespace(rate_limit_redis=redis_client)),
+    )
+
+    await rate_limit(max_requests=2, window_seconds=60)(request)
+
+    redis_client.eval.assert_awaited_once()
+    args = redis_client.eval.await_args.args
+    assert args[1] == 3
+    assert "192.0.2.10" not in str(args[2:5])
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_dependency_reports_temporary_block_retry_after():
+    redis_client = SimpleNamespace(eval=AsyncMock(return_value=[-1, 300]))
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="192.0.2.11"),
+        url=SimpleNamespace(path="/api/v1/auth/login"),
+        app=SimpleNamespace(state=SimpleNamespace(rate_limit_redis=redis_client)),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await rate_limit(max_requests=1, window_seconds=10)(request)
+
+    assert error.value.status_code == 429
+    assert error.value.headers["Retry-After"] == "300"
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_dependency_fails_closed_when_shared_redis_is_unavailable():
+    from redis.exceptions import ConnectionError
+
+    redis_client = SimpleNamespace(eval=AsyncMock(side_effect=ConnectionError("offline")))
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="192.0.2.12"),
+        url=SimpleNamespace(path="/api/v1/auth/login"),
+        app=SimpleNamespace(state=SimpleNamespace(rate_limit_redis=redis_client)),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await rate_limit(max_requests=1, window_seconds=10)(request)
+
+    assert error.value.status_code == 503
+    assert error.value.headers["Retry-After"] == "30"
+
+
+def test_rate_limit_client_ip_ignores_untrusted_forwarded_header():
+    request = type("RequestLike", (), {
+        "headers": {"X-Forwarded-For": "198.51.100.20"},
+        "client": type("Client", (), {"host": "203.0.113.15"})(),
+    })()
+
+    assert get_client_ip(request) == "203.0.113.15"
 

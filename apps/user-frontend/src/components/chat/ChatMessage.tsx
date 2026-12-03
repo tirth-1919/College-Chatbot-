@@ -1,12 +1,16 @@
 "use client";
 
 import { useState } from "react";
+import { resolveApiAssetUrl } from "@/lib/api-client";
 import { ChatMessageData } from "@/services/chat-service";
 import { VerificationBadge } from "./VerificationBadge";
 import { SourceCitation } from "./SourceCitation";
 import { FeedbackModal } from "./FeedbackModal";
 import { useVoice } from "@/hooks/use-voice";
 import { SupportedLanguage } from "@/hooks/use-translation";
+import en from "@/locales/en.json";
+import hi from "@/locales/hi.json";
+import gu from "@/locales/gu.json";
 import {
   Copy,
   Check,
@@ -16,6 +20,8 @@ import {
   ThumbsUp,
   Sparkles,
   ArrowLeftRight,
+  Bookmark,
+  BookmarkCheck,
 } from "lucide-react";
 
 interface ChatMessageProps {
@@ -24,6 +30,7 @@ interface ChatMessageProps {
   lang: SupportedLanguage;
   onConfirmSwitch?: (targetCollegeId: string, pendingQuestion: string, messageId: string) => void;
   onStayWithCollege?: (messageId: string, currentCollegeName: string) => void;
+  onToggleSaved?: (messageId: string, isSaved: boolean) => void;
 }
 
 export function ChatMessage({
@@ -32,8 +39,10 @@ export function ChatMessage({
   lang,
   onConfirmSwitch,
   onStayWithCollege,
+  onToggleSaved,
 }: ChatMessageProps) {
   const isUser = message.sender_role === "user";
+  const chatLabels = lang === "hi" ? hi.chat : lang === "gu" ? gu.chat : en.chat;
   const [copied, setCopied] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const { isSpeaking, speak, stopSpeaking } = useVoice();
@@ -92,13 +101,30 @@ export function ChatMessage({
         )}
 
         {/* Message Content */}
+        {!isUser && message.answer_mode === "REUSED_VERIFIED" && (
+          <p className="mb-2 text-xs text-[#A1A1AA]" role="status">
+            {chatLabels.reusedVerifiedAnswer}
+          </p>
+        )}
+        {!isUser && message.is_verified && message.evidence_confidence != null && message.evidence_confidence >= 0.7 && (
+          <p
+            className="mb-2 text-xs text-[#A1A1AA]"
+            title={chatLabels.evidenceConfidenceExplanation}
+            aria-label={chatLabels.evidenceConfidenceExplanation}
+          >
+            {chatLabels.evidenceConfidenceLabel.replace(
+              "{score}",
+              String(Math.round(message.evidence_confidence * 100))
+            )}
+          </p>
+        )}
         <div className="whitespace-pre-wrap">{message.message_text}</div>
 
         {!isUser && message.source_citations?.some((citation) => citation.image_url) && (
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
             {message.source_citations.filter((citation) => citation.image_url).map((image, index) => (
-              <a key={`${image.image_url}-${index}`} href={image.image_url} target="_blank" rel="noreferrer" className="group overflow-hidden rounded-xl border border-[#2A2A30] bg-[#1F1F23]">
-                <img src={image.image_url} alt={image.title} loading="lazy" className="w-full aspect-[4/3] object-cover group-hover:scale-[1.02] transition-transform" />
+              <a key={`${image.image_url}-${index}`} href={resolveApiAssetUrl(image.image_url)} target="_blank" rel="noreferrer" className="group overflow-hidden rounded-xl border border-[#2A2A30] bg-[#1F1F23]">
+                <img src={resolveApiAssetUrl(image.image_url)} alt={image.title} loading="lazy" className="w-full aspect-[4/3] object-cover group-hover:scale-[1.02] transition-transform" />
                 <div className="p-2.5">
                   <div className="text-xs font-semibold">{image.title}</div>
                   {image.image_category && <div className="mt-1 text-[10px] uppercase tracking-wide text-[#A1A1AA]">{image.image_category.replaceAll("_", " ")}</div>}
@@ -228,6 +254,21 @@ export function ChatMessage({
               >
                 <ThumbsUp className="h-3.5 w-3.5" />
               </button>
+
+              {onToggleSaved && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSaved(message.id, Boolean(message.is_saved))}
+                  className="p-1.5 rounded-md hover:bg-[#1F1F23] hover:text-[#F5F5F5] transition"
+                  title={message.is_saved ? "Remove saved answer" : "Save answer"}
+                  aria-label={message.is_saved ? "Remove saved answer" : "Save answer"}
+                  aria-pressed={Boolean(message.is_saved)}
+                >
+                  {message.is_saved
+                    ? <BookmarkCheck className="h-3.5 w-3.5 text-[#818CF8]" />
+                    : <Bookmark className="h-3.5 w-3.5" />}
+                </button>
+              )}
             </div>
           )}
         </div>

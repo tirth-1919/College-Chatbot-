@@ -25,6 +25,7 @@ import {
   FileCheck,
   ShieldCheck,
   AlertTriangle,
+  CheckCheck,
 } from "lucide-react";
 
 export default function DocumentManagementPage() {
@@ -57,6 +58,10 @@ export default function DocumentManagementPage() {
   // Reprocessing state
   const [reprocessingId, setReprocessingId] = useState<string | null>(null);
 
+  // Approval state
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
+
   const fetchDocuments = async () => {
     setIsLoading(true);
     try {
@@ -78,7 +83,7 @@ export default function DocumentManagementPage() {
   // Real-time polling when documents are processing
   useEffect(() => {
     const hasActiveJobs = documents.some((d) =>
-      ["QUEUED", "PROCESSING", "VALIDATING", "OCR_PROCESSING", "REPROCESSING"].includes(d.processing_status)
+      ["QUEUED", "PROCESSING", "INDEXING", "VALIDATING", "OCR_PROCESSING", "REPROCESSING"].includes(d.processing_status)
     );
 
     if (!hasActiveJobs) return;
@@ -203,6 +208,34 @@ export default function DocumentManagementPage() {
     }
   };
 
+  const handleApproveDocument = async (docId: string) => {
+    setApprovingId(docId);
+    try {
+      const res = await collegeAdminService.approveDocument(docId);
+      if (res.success) {
+        fetchDocuments();
+      }
+    } catch (err) {
+      console.error("Failed to approve document:", err);
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleApproveAllDocuments = async () => {
+    setIsApprovingAll(true);
+    try {
+      const res = await collegeAdminService.bulkApproveDocuments();
+      if (res.success) {
+        fetchDocuments();
+      }
+    } catch (err) {
+      console.error("Failed to bulk approve documents:", err);
+    } finally {
+      setIsApprovingAll(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deletingDoc) return;
     setIsDeleting(true);
@@ -279,6 +312,12 @@ export default function DocumentManagementPage() {
       cell: (item) => (
         <div>
           <StatusBadge status={item.processing_status} />
+          {item.processing_status === "INDEXING" && (
+            <span className="mt-1 block text-[10px] text-[#F59E0B]">Generating embeddings</span>
+          )}
+          {item.processing_status === "PENDING_REVIEW" && (
+            <span className="mt-1 block text-[10px] text-[#A1A1AA]">Indexing complete · awaiting approval</span>
+          )}
           {item.failure_reason && (
             <span className="text-[10px] text-[#EF4444] block truncate max-w-[160px] mt-0.5" title={item.failure_reason}>
               {item.failure_reason}
@@ -300,6 +339,19 @@ export default function DocumentManagementPage() {
       className: "text-right",
       cell: (item) => (
         <div className="flex items-center justify-end gap-1.5">
+          {/* Quick Approve & Publish */}
+          {item.processing_status !== "COMPLETED" && (
+            <button
+              onClick={() => handleApproveDocument(item.id)}
+              disabled={approvingId === item.id}
+              className="px-2.5 py-1 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition flex items-center gap-1 shadow-sm disabled:opacity-50"
+              title="Approve Document & Publish Knowledge"
+            >
+              <CheckCircle className={`h-3.5 w-3.5 ${approvingId === item.id ? "animate-spin" : ""}`} />
+              <span>Approve</span>
+            </button>
+          )}
+
           {/* Inspect Pages */}
           <button
             onClick={() => handleInspectPages(item)}
@@ -369,6 +421,15 @@ export default function DocumentManagementPage() {
             title="Refresh documents"
           >
             <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin text-[#10B981]" : ""}`} />
+          </button>
+          <button
+            onClick={handleApproveAllDocuments}
+            disabled={isApprovingAll}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20 disabled:opacity-50"
+            title="Approve all pending documents & publish their knowledge"
+          >
+            <CheckCheck className={`h-4 w-4 ${isApprovingAll ? "animate-spin" : ""}`} />
+            <span>{isApprovingAll ? "Approving All..." : "Approve All"}</span>
           </button>
           <button
             onClick={() => setIsUploadOpen(true)}

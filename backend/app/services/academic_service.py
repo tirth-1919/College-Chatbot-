@@ -1,6 +1,7 @@
 """Exact academic and approved-gallery lookup scoped to an active college."""
 import re
 import uuid
+from datetime import date
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,25 +30,49 @@ def _is_course_listing_question(text: str) -> bool:
 def _requested_semester(text: str):
     s = _norm(text)
     words = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8}
-    m = re.search(r"\b(?:semester|sem)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)?\s+semester\b", s)
+    # Parse the explicit "semester N" form first. Only accept the supported
+    # range so a numeric course code or generated suffix before "semester"
+    # cannot be mistaken for the requested semester.
+    m = re.search(r"\b(?:semester|sem)\s*(1[0-6]|[1-9])\b", s)
     if m:
-        return int(m.group(1) or m.group(2))
+        return int(m.group(1))
+    m = re.search(r"(?<!\d)(1[0-6]|[1-9])(?:st|nd|rd|th)?\s+semester\b", s)
+    if m:
+        return int(m.group(1))
     for word, number in words.items():
         if word in s and ("semester" in s or "sem" in s):
             return number
     return None
 
 
-def _course_match(text: str, courses):
+def _requested_academic_year(text: str):
+    match = re.search(r"\b(20\d{2}\s*[-/]\s*(?:20)?\d{2})\b", text)
+    return re.sub(r"\s+", "", match.group(1)).replace("/", "-") if match else None
+
+
+def _course_matches(text: str, courses):
     query = _norm(text)
-    candidates = []
+    matches = {}
     for course in courses:
         names = [course.course_name, course.course_code or "", course.course_abbreviation or "", course.branch_name or ""]
-        for alias in names:
-            norm = _norm(alias)
-            if norm and (norm in query or query in norm):
-                candidates.append((len(norm), course))
-    return max(candidates, key=lambda x: x[0])[1] if candidates else None
+        lengths = [len(norm) for alias in names if (norm := _norm(alias)) and (norm in query or query in norm)]
+        if lengths:
+            matches[course.id] = (max(lengths), course)
+    if not matches:
+        return []
+    best_length = max(length for length, _ in matches.values())
+    return [course for length, course in matches.values() if length == best_length]
+
+
+def _course_match(text: str, courses):
+    matches = _course_matches(text, courses)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _course_citation(course: AcademicCourse):
+    return {"title": course.course_name, "source_type": "ADMIN_VERIFIED",
+            **({"page_number": course.source_page} if course.source_page else {}),
+            **({"source_document_id": str(course.source_document)} if course.source_document else {})}
 
 
 async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, prompt: str, context_query: str = ""):
@@ -75,33 +100,77 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
         AcademicCourse.verification_status.in_(["APPROVED", "VERIFIED"]),
     ))).scalars().all()
     semester = _requested_semester(prompt)
-    course = _course_match(q + " " + context_norm, courses)
+    requested_year = _requested_academic_year(prompt)
+    q_tokens = set(q.split())
+    requested_category = next((category for terms, category in (
+        ({"boys", "boy"}, "BOYS"), ({"tfw"}, "TFW"), ({"girls", "girl"}, "GIRLS"),
+    ) if q_tokens & terms), None)
+    matching_courses = _course_matches(q + " " + context_norm, courses)
+    course = matching_courses[0] if len(matching_courses) == 1 else None
     if fee_intent and course:
         fee_type = "SEMESTER" if semester else next((kind for term, kind in (
+            ("annual", "ANNUAL"), ("yearly", "ANNUAL"), ("per year", "ANNUAL"),
             ("tuition", "TUITION"), ("admission", "ADMISSION"), ("registration", "REGISTRATION"),
             ("examination", "EXAMINATION"), ("total", "TOTAL"),
-        ) if term in q), None)
+        ) if term in prompt.lower()), None)
         if not fee_type:
-            return None
+            return {"message_text": f"Which semester or fee type do you mean for {course.course_name}? I can only provide amounts listed in this college's verified fee catalogue.",
+                    "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
         stmt = select(AcademicFee).where(
             AcademicFee.college_id == college_id,
             AcademicFee.course_id == course.id,
             AcademicFee.semester_number == semester if semester else AcademicFee.semester_number.is_(None),
             AcademicFee.fee_type == fee_type,
             AcademicFee.verification_status.in_(["APPROVED", "VERIFIED"]),
-        ).order_by(AcademicFee.academic_year.desc().nullslast(), AcademicFee.effective_from.desc().nullslast())
-        fee = (await db.execute(stmt)).scalars().first()
-        if fee:
-            amount = f"{fee.currency} {fee.fee_amount:,.0f}" if fee.currency != "INR" else f"₹{fee.fee_amount:,.0f}"
-            year = f" · Academic year {fee.academic_year}" if fee.academic_year else ""
-            college = await db.get(College, college_id)
-            heading = f"{college.name} – " if college else ""
+            or_(AcademicFee.effective_from.is_(None), AcademicFee.effective_from <= date.today()),
+            or_(AcademicFee.effective_until.is_(None), AcademicFee.effective_until >= date.today()),
+        )
+        if requested_category:
+            stmt = stmt.where(AcademicFee.student_category.in_([requested_category, "ALL"]))
+        if requested_year:
+            stmt = stmt.where(AcademicFee.academic_year == requested_year)
+        stmt = stmt.order_by(AcademicFee.academic_year.desc().nullslast(), AcademicFee.effective_from.desc().nullslast())
+        fees = (await db.execute(stmt)).scalars().all()
+        if fees and not requested_category:
+            categories = {fee.student_category for fee in fees if fee.student_category not in (None, "ALL")}
+            if categories:
+                return {"message_text": f"Which student category do you mean for {course.course_name} (Boys, TFW, or Girls)? I won't assume a fee category.",
+                        "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
+        if fees:
+            # If multiple approved academic years exist and no year was requested,
+            # only answer from the most recent currently-effective year.
+            chosen_year = requested_year or next((fee.academic_year for fee in fees if fee.academic_year), None)
+            if chosen_year:
+                fees = [fee for fee in fees if fee.academic_year == chosen_year]
+            currency = fees[0].currency
+            format_amount = lambda amount: f"{currency} {amount:,.2f}" if currency != "INR" else f"₹{amount:,.2f}"
+            lines = []
+            for fee in fees:
+                label = fee.component_name or fee.fee_type.title()
+                if requested_category and fee.student_category not in (None, "ALL"):
+                    label = f"{label} ({fee.student_category.title()})"
+                lines.append(f"- {label}: {format_amount(fee.fee_amount)}")
+            year = f" · Academic year {chosen_year}" if chosen_year else ""
+            college_name = await db.scalar(select(College.name).where(College.id == college_id))
+            heading = f"{college_name} – " if college_name else ""
             detail = f"Semester {semester}" if semester else fee_type.title()
-            text = f"**{heading}{course.course_name} {detail} Fee**\n\n**{amount}**{year}\n\nFee type: {fee.fee_type.title()} · Verification: {fee.verification_status.title()}"
+            category_label = f" · Category: {requested_category.title()}" if requested_category else ""
+            text = f"**{heading}{course.course_name} {detail} Fee**{category_label}{year}\n\n" + "\n".join(lines) + f"\n\nFee type: {fees[0].fee_type.title()} · Verification: {fees[0].verification_status.title()}"
             return {"message_text": text, "answer_source_type": "ADMIN_VERIFIED", "is_verified": True,
-                    "source_citations": ([{"title": "College fee schedule", "source_type": "PDF", "page_number": fee.source_page}] if fee.source_document else [])}
+                    "source_citations": [{"title": "College fee schedule", "source_type": "ADMIN_VERIFIED",
+                                          **({"page_number": fee.source_page} if fee.source_page else {}),
+                                          **({"source_document_id": str(fee.source_document)} if fee.source_document else {})} for fee in fees]}
         requested = f"Semester {semester}" if semester else fee_type.title()
         return {"message_text": f"I don't have a verified {requested} fee for {course.course_name} in this college's catalogue.",
+                "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
+
+    if fee_intent and len(matching_courses) > 1:
+        options = ", ".join(course.course_name for course in matching_courses)
+        return {"message_text": f"I found more than one matching course ({options}). Please specify the full course name; I won't guess a fee amount.",
+                "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
+
+    if fee_intent and has_course_hint:
+        return {"message_text": "I couldn't match that to a verified course and fee record in this college's catalogue, so I can't provide a verified amount.",
                 "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
 
     if course:
@@ -110,14 +179,15 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
             value = getattr(course, requested_field)
             if not value:
                 return {"message_text": f"No verified {requested_field.replace('_', ' ')} information is registered for {course.course_name} at this college.", "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
-            return {"message_text": f"**{course.course_name} · {requested_field.replace('_', ' ').title()}**\n\n{value}", "answer_source_type": "ADMIN_VERIFIED", "is_verified": True, "source_citations": []}
+            return {"message_text": f"**{course.course_name} · {requested_field.replace('_', ' ').title()}**\n\n{value}", "answer_source_type": "ADMIN_VERIFIED", "is_verified": True, "source_citations": [_course_citation(course)]}
 
     if _is_course_listing_question(q) or ("does this college" in q and any(x in q for x in ("course", "program", "branch", "degree", "diploma"))):
         if not courses:
             return {"message_text": "No approved courses are currently listed for this college.", "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
         lines = [f"• {c.course_name}" + (f" ({c.course_abbreviation})" if c.course_abbreviation else "") for c in courses]
         return {"message_text": "**Approved courses available at this college**\n\n" + "\n".join(lines),
-                "answer_source_type": "ADMIN_VERIFIED", "is_verified": True, "source_citations": []}
+                "answer_source_type": "ADMIN_VERIFIED", "is_verified": True,
+                "source_citations": [_course_citation(course) for course in courses]}
 
     college = await db.get(College, college_id)
     college_aliases = [getattr(college, "name", ""), getattr(college, "short_name", "")] if college else []

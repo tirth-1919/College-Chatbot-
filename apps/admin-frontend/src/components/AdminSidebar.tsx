@@ -2,8 +2,9 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useAdminAuth } from "@/hooks/use-admin-auth";
+import { prefetchAdminApi } from "@/lib/api-client";
 import {
   LayoutDashboard,
   Building2,
@@ -46,6 +47,7 @@ const NAV_ITEMS = [
     category: "SECURITY & OPERATIONS",
     items: [
       { name: "Security Audit", href: "/super-admin/audit-logs", icon: ShieldAlert },
+      { name: "Prompt Security", href: "/super-admin/prompt-security", icon: Shield },
       { name: "Support Tickets", href: "/super-admin/support", icon: LifeBuoy },
       { name: "System Health", href: "/super-admin/system-health", icon: HeartPulse },
       { name: "Global Settings", href: "/super-admin/settings", icon: Settings },
@@ -53,10 +55,37 @@ const NAV_ITEMS = [
   },
 ];
 
+const SUPER_ADMIN_ROUTE_APIS: Record<string, string> = {
+  "/super-admin/dashboard": "/super-admin/dashboard",
+  "/super-admin/colleges": "/colleges?all_colleges=true",
+  "/super-admin/registrations": "/super-admin/registrations?status_filter=ALL",
+  "/super-admin/admins": "/super-admin/admins",
+  "/super-admin/users": "/users?limit=50",
+  "/super-admin/ai-providers": "/super-admin/ai-providers",
+  "/super-admin/analytics": "/super-admin/analytics?range=30d",
+  "/super-admin/usage": "/super-admin/jobs",
+  "/super-admin/audit-logs": "/super-admin/audit-logs?limit=50",
+  "/super-admin/prompt-security": "/super-admin/prompt-injection-patterns",
+  "/super-admin/support": "/super-admin/support-tickets",
+  "/super-admin/system-health": "/super-admin/health-metrics",
+  "/super-admin/settings": "/super-admin/settings",
+};
+
 export function AdminSidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { admin, logout } = useAdminAuth();
   const [collapsed, setCollapsed] = useState(false);
+
+  const handlePrefetch = (href: string) => {
+    try {
+      router.prefetch(href);
+    } catch {}
+    const apiEndpoint = SUPER_ADMIN_ROUTE_APIS[href];
+    if (apiEndpoint) {
+      void prefetchAdminApi(apiEndpoint);
+    }
+  };
 
   return (
     <aside
@@ -68,13 +97,17 @@ export function AdminSidebar() {
       <div>
         <div className="h-16 px-4 border-b border-[#2A2A30] flex items-center justify-between">
           <Link href="/super-admin/dashboard" className="flex items-center gap-3 overflow-hidden">
-            <div className="h-9 w-9 min-w-9 rounded-lg bg-[#6366F1] flex items-center justify-center text-white font-bold shadow-md shadow-[#6366F1]/20">
-              <Shield className="h-5 w-5" />
+            <div className="h-9 w-9 min-w-9 rounded-lg flex items-center justify-center">
+              <img
+                src="/logo-icon.png"
+                alt="AI FAQ Chat Bot Logo"
+                className="h-9 w-9 object-contain drop-shadow-sm"
+              />
             </div>
             {!collapsed && (
               <div>
                 <span className="font-semibold text-sm text-[#F5F5F5] tracking-tight block leading-tight">
-                  AI FAQ Colleges Chatbot <span className="text-[#6366F1]">SaaS</span>
+                  AI FAQ Chat Bot <span className="text-[#6366F1]">SaaS</span>
                 </span>
                 <span className="text-[10px] text-[#A1A1AA] uppercase tracking-wider block">
                   Super Admin
@@ -107,6 +140,9 @@ export function AdminSidebar() {
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={true}
+                    onMouseEnter={() => handlePrefetch(item.href)}
+                    onFocus={() => handlePrefetch(item.href)}
                     title={collapsed ? item.name : undefined}
                     className={`flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition ${
                       isActive

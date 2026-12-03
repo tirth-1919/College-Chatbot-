@@ -50,20 +50,19 @@ describe("AdminLoginPage", () => {
     container.remove();
   });
 
-  it("shows college admin auto-login details for the query parameter", async () => {
+  it("does not trigger authentication from an autologin query parameter", async () => {
     window.history.replaceState({}, "", "/login?autologin=collegeadmin");
     await act(async () => {
       root.render(<AdminLoginPage />);
     });
 
-    expect(container.textContent).toContain("Automatic College Admin Login");
-    expect(container.textContent).toContain("Automatic Super Admin Login");
-    expect(container.textContent).toContain("Automatic ID Login Triggered");
-    expect(container.textContent).toContain("admin@aitindia.in");
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Automatic ID Login Triggered");
+    expect(container.textContent).not.toContain("Automatic College Admin Login");
   });
 
   it("redirects a backend-verified super admin session", async () => {
-    localStorage.setItem("admin_auth_token", "valid-access-token");
+    localStorage.setItem("admin_session_active", "1");
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
@@ -89,16 +88,9 @@ describe("AdminLoginPage", () => {
     expect(mockRouter.replace).toHaveBeenCalledWith("/super-admin/dashboard");
   });
 
-  it("redirects a verified college admin only with matching cached college context", async () => {
-    localStorage.setItem("admin_auth_token", "valid-access-token");
-    localStorage.setItem(
-      "admin_user",
-      JSON.stringify({
-        id: "college-admin-id",
-        role: "COLLEGE_ADMIN",
-        college_id: "ait-college-id",
-      })
-    );
+  it("redirects a verified college admin using stored college context", async () => {
+    localStorage.setItem("admin_session_active", "1");
+    localStorage.setItem("admin_college_id", "ait-college-id");
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
@@ -121,5 +113,6 @@ describe("AdminLoginPage", () => {
 
     expect(mockRouter.replace).toHaveBeenCalledWith("/college-admin/dashboard");
     expect(localStorage.getItem("admin_college_id")).toBe("ait-college-id");
+    expect(localStorage.getItem("admin_user")).toBeNull();
   });
 });

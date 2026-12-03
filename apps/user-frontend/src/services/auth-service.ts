@@ -16,8 +16,8 @@ export interface LoginPayload {
 }
 
 export interface TokenResponse {
-  access_token: string;
-  refresh_token?: string;
+  access_token?: string | null;
+  refresh_token?: string | null;
   token_type: string;
   expires_in_minutes: number;
   user_id: string;

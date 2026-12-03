@@ -1,0 +1,100 @@
+services:
+  - type: web
+    name: college-chatbot-api
+    runtime: docker
+    plan: free
+    dockerfilePath: backend/Dockerfile
+    dockerContext: backend
+    healthCheckPath: /api/v1/health/ready
+    numInstances: 1
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: college-chatbot-backend
+
+  - type: web
+    name: college-chatbot-user
+    runtime: static
+    rootDir: apps/user-frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: out
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NEXT_OUTPUT
+        value: export
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_ADMIN_URL
+        sync: false
+      - key: NEXT_PUBLIC_DEFAULT_COLLEGE_SLUG
+        sync: false
+      - key: NEXT_PUBLIC_ENABLE_VOICE
+        value: "true"
+
+  - type: web
+    name: college-chatbot-admin
+    runtime: static
+    rootDir: apps/admin-frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: out
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NEXT_OUTPUT
+        value: export
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_USER_URL
+        sync: false
+
+envVarGroups:
+  - name: college-chatbot-backend
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: CELERY_WORKERS_ENABLED
+        value: "false"
+      - key: ADMIN_FRONTEND_URL
+        sync: false
+      - key: USER_FRONTEND_URL
+        sync: false
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: DATABASE_APP_ROLE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET_DOCS
+        value: college-documents
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: RLS_CONTEXT_SECRET
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: CELERY_BROKER_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_DEFAULT_MODEL
+        value: gemini-3.5-flash
+      - key: GEMINI_EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: EMBEDDING_DIMENSION
+        value: "768"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false
+      - key: SMTP_STARTTLS
+        value: "true"

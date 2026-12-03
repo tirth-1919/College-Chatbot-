@@ -124,11 +124,12 @@ export default function ProfilePage() {
             Preferred Chat Interface Language
           </h2>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {[
               { code: "en", label: "English", sub: "Default UI & Speech" },
               { code: "hi", label: "हिन्दी (Hindi)", sub: "देवनागरी लिपि" },
               { code: "gu", label: "ગુજરાતી (Gujarati)", sub: "ગુજરાતી ભાષા" },
+              { code: "hinglish", label: "Hinglish", sub: "Hindi + English (Latin script)" },
             ].map((item) => {
               const isSelected = lang === item.code;
               return (

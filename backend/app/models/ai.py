@@ -45,6 +45,8 @@ class AIProviderEvent(Base, UUIDPrimaryKeyMixin):
         nullable=True,
         index=True,
     )
+    provider_name: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    model_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

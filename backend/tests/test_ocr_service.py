@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import fitz
+import pytest
 
 from app.services.ocr_service import TesseractOCREngine, ocr_engine
 from app.services.pdf_processor import pdf_processor
@@ -35,6 +36,18 @@ def test_unavailable_ocr_returns_no_extracted_text(monkeypatch):
     assert result["text"] == ""
     assert result["word_count"] == 0
     assert result["error"] == "Tesseract OCR executable not found on host system."
+
+
+def test_tesseract_can_use_explicit_local_executable(monkeypatch, tmp_path):
+    executable = tmp_path / "tesseract.exe"
+    executable.write_bytes(b"test-only executable placeholder")
+    module = SimpleNamespace(pytesseract=SimpleNamespace(tesseract_cmd=""))
+    monkeypatch.setitem(sys.modules, "pytesseract", module)
+    monkeypatch.setattr("app.services.ocr_service.settings.TESSERACT_CMD", str(executable))
+
+    engine = TesseractOCREngine()
+    assert engine.is_available is True
+    assert module.pytesseract.tesseract_cmd == str(executable)
 
 
 def test_pdf_processor_does_not_accept_ocr_text_with_error(monkeypatch):

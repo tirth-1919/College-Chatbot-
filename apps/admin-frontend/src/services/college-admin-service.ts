@@ -3,7 +3,7 @@
  * Scoped strictly to the authenticated administrator's assigned college.
  */
 
-import { adminApiRequest } from "@/lib/api-client";
+import { adminApiRequest, getCachedAdminData } from "@/lib/api-client";
 import {
   CollegeProfile,
   ProfileHistoryItem,
@@ -17,20 +17,31 @@ import {
   DocumentPage,
   DocumentStatus,
   KnowledgeChunk,
+  AutoFaqCandidate,
   ExtractedFact,
   CollegeAnalytics,
+  CollegeIntentAnalytics,
   CollegeSupportTicket,
   CollegeFeedback,
+  FeedbackReviewStatus,
   CollegeNotification,
 } from "@/types/college-admin";
 
 export const collegeAdminService = {
   // 1. Dashboard Overview
+  getCachedDashboard(): CollegeAdminDashboard | null {
+    return getCachedAdminData<CollegeAdminDashboard>("/college-admin/dashboard");
+  },
+
   async getDashboard() {
     return adminApiRequest<CollegeAdminDashboard>("/college-admin/dashboard");
   },
 
   // 2. Institutional Profile
+  getCachedProfile(): CollegeProfile | null {
+    return getCachedAdminData<CollegeProfile>("/college-admin/profile");
+  },
+
   async getProfile() {
     return adminApiRequest<CollegeProfile>("/college-admin/profile");
   },
@@ -224,6 +235,19 @@ export const collegeAdminService = {
     });
   },
 
+  async approveDocument(documentId: string) {
+    return adminApiRequest<DocumentDetail>(`/college-admin/documents/${documentId}/approve`, {
+      method: "POST",
+    });
+  },
+
+  async bulkApproveDocuments() {
+    return adminApiRequest<{ approved_documents: number; published_chunks: number }>(
+      "/college-admin/documents/bulk-approve",
+      { method: "POST" }
+    );
+  },
+
   async deleteDocument(documentId: string) {
     return adminApiRequest<{ id: string }>(`/college-admin/documents/${documentId}`, {
       method: "DELETE",
@@ -249,6 +273,52 @@ export const collegeAdminService = {
 
   async getPendingReviews() {
     return adminApiRequest<KnowledgeChunk[]>("/college-admin/reviews");
+  },
+
+  async getAutoFaqCandidates(limit = 20) {
+    return adminApiRequest<AutoFaqCandidate[]>(
+      `/college-admin/knowledge/auto-faq-candidates?limit=${limit}`,
+      { forceFresh: true },
+    );
+  },
+
+  async createAutoFaqDraft(question_key: string) {
+    return adminApiRequest<KnowledgeChunk>("/college-admin/knowledge/auto-faq-drafts", {
+      method: "POST",
+      body: JSON.stringify({ question_key }),
+    });
+  },
+
+  async getUnansweredQuestionReviews(status?: string, limit = 200) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (status) params.set("status", status);
+    const query = `?${params.toString()}`;
+    return adminApiRequest<any[]>(`/college-admin/unanswered-questions${query}`, { forceFresh: true });
+  },
+
+  async startUnansweredQuestionReview(questionText: string) {
+    const form = new FormData();
+    form.set("question_text", questionText);
+    return adminApiRequest<{ id: string; status: string }>("/college-admin/unanswered-questions/reviews", {
+      method: "POST", body: form,
+    });
+  },
+
+  async updateUnansweredQuestionReview(reviewId: string, status: "IN_REVIEW" | "DISMISSED" | "OPEN", notes?: string) {
+    return adminApiRequest<{ id: string; status: string }>(`/college-admin/unanswered-questions/reviews/${reviewId}/status`, {
+      method: "PATCH", body: JSON.stringify({ status, notes }),
+    });
+  },
+
+  async proposeUnansweredQuestionAnswer(reviewId: string, answer_text: string, source_chunk_ids: string[], notes?: string) {
+    return adminApiRequest<{ review_id: string; answer_chunk_id: string; status: string; knowledge_status: string }>(
+      `/college-admin/unanswered-questions/reviews/${reviewId}/answer`,
+      { method: "POST", body: JSON.stringify({ answer_text, source_chunk_ids, notes }) },
+    );
+  },
+
+  async getUnansweredQuestionHistory(reviewId: string) {
+    return adminApiRequest<any[]>(`/college-admin/unanswered-questions/reviews/${reviewId}/history`, { forceFresh: true });
   },
 
   async submitReviewDecision(
@@ -297,6 +367,13 @@ export const collegeAdminService = {
         method: "POST",
         body: JSON.stringify({ chunk_ids: chunkIds, decision, comments }),
       }
+    );
+  },
+
+  async approveAllPendingKnowledgeChunks() {
+    return adminApiRequest<{ approved_count: number }>(
+      "/college-admin/reviews/approve-all",
+      { method: "POST" }
     );
   },
 
@@ -364,10 +441,27 @@ export const collegeAdminService = {
     );
   },
 
+  async bulkApproveStructuredFacts(factIds?: string[]) {
+    return adminApiRequest<{ approved_count: number }>(
+      "/college-admin/structured-data/bulk-approve",
+      {
+        method: "POST",
+        body: JSON.stringify({ fact_ids: factIds }),
+      }
+    );
+  },
+
   // 8. Analytics
   async getAnalytics(timeRange: string = "30D") {
     const params = new URLSearchParams({ time_range: timeRange });
     return adminApiRequest<CollegeAnalytics>(`/analytics/college?${params.toString()}`);
+  },
+
+  async getIntentAnalytics(timeRange: string = "30D") {
+    const params = new URLSearchParams({ time_range: timeRange });
+    return adminApiRequest<CollegeIntentAnalytics>(
+      `/analytics/college/intents?${params.toString()}`
+    );
   },
 
   // 9. Support & Feedback
@@ -440,6 +534,29 @@ export const collegeAdminService = {
     return adminApiRequest<CollegeFeedback[]>("/college-admin/feedback");
   },
 
+  async getFeedbackReviewQueue(reviewStatus?: FeedbackReviewStatus) {
+    const query = reviewStatus ? `?review_status=${encodeURIComponent(reviewStatus)}` : "";
+    return adminApiRequest<CollegeFeedback[]>(
+      `/college-admin/feedback/review-queue${query}`
+    );
+  },
+
+  async updateFeedbackReview(
+    feedbackId: string,
+    review_status: FeedbackReviewStatus,
+    review_notes?: string
+  ) {
+    return adminApiRequest<{
+      id: string;
+      review_status: FeedbackReviewStatus;
+      reviewed_at: string | null;
+      review_notes: string | null;
+    }>(`/college-admin/feedback/${feedbackId}/review`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: review_status, review_notes }),
+    });
+  },
+
   // 10. Notifications
   async getNotifications(unreadOnly: boolean = false) {
     try {
@@ -490,33 +607,10 @@ export const collegeAdminService = {
       if (res.success && res.data) {
         return res;
       }
-    } catch (e) { }
-
-    // Resilient offline fallback
-    const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") || "11111111-1111-1111-1111-111111111111" : "11111111-1111-1111-1111-111111111111";
-    let storedProgress = null;
-    try {
-      const raw = localStorage.getItem(`campusai_onboarding_${collegeId}`);
-      if (raw) storedProgress = JSON.parse(raw);
-    } catch (e) { }
-
-    const defaultProg = storedProgress || {
-      id: "onb-" + collegeId,
-      college_id: collegeId,
-      college_name: "Ahmedabad Institute of Technology",
-      college_slug: "ait-ahmedabad",
-      current_step: 1,
-      is_approved: true,
-      admin_assigned: true,
-      profile_completed: false,
-      website_configured: false,
-      documents_uploaded: false,
-      knowledge_ready: false,
-      is_completed: false,
-      step_data: {},
-    };
-
-    return { success: true, data: defaultProg };
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Onboarding status is unavailable." };
+    }
+    return { success: false, error: "Onboarding status is unavailable." };
   },
 
   async updateOnboardingProgress(data: {
@@ -535,21 +629,10 @@ export const collegeAdminService = {
       if (res.success && res.data) {
         return res;
       }
-    } catch (e) { }
-
-    // Offline storage update
-    const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") || "11111111-1111-1111-1111-111111111111" : "11111111-1111-1111-1111-111111111111";
-    let current = (await this.getOnboardingProgress()).data;
-    const updated = {
-      ...current,
-      ...data,
-      step_data: { ...current.step_data, ...(data.step_data || {}) },
-    };
-    try {
-      localStorage.setItem(`campusai_onboarding_${collegeId}`, JSON.stringify(updated));
-    } catch (e) { }
-
-    return { success: true, data: updated };
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Onboarding progress could not be saved." };
+    }
+    return { success: false, error: "Onboarding progress could not be saved." };
   },
 
   async completeOnboarding() {
@@ -560,21 +643,10 @@ export const collegeAdminService = {
       if (res.success && res.data) {
         return res;
       }
-    } catch (e) { }
-
-    const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") || "11111111-1111-1111-1111-111111111111" : "11111111-1111-1111-1111-111111111111";
-    let current = (await this.getOnboardingProgress()).data;
-    const completed = {
-      ...current,
-      is_completed: true,
-      current_step: 6,
-      completed_at: new Date().toISOString(),
-    };
-    try {
-      localStorage.setItem(`campusai_onboarding_${collegeId}`, JSON.stringify(completed));
-    } catch (e) { }
-
-    return { success: true, data: completed };
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Onboarding could not be completed." };
+    }
+    return { success: false, error: "Onboarding could not be completed." };
   },
 };
 

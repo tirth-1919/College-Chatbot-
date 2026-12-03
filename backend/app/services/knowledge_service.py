@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.knowledge import KnowledgeChunk, KnowledgeReview, ExtractedFact
 from app.models.website import WebsitePage
 from app.models.document import Document, DocumentPage
+from app.database.session import set_rls_context
 from app.services.text_normalizer import text_normalizer
 from app.services.chunking_service import chunker_service
 from app.services.embedding_service import embedding_service
@@ -69,7 +70,10 @@ class KnowledgeService:
         computes SHA256 hashes for deduplication, generates 768-dim embeddings,
         and saves chunks in 'PENDING_REVIEW' state.
         """
-        query = select(WebsitePage).where(WebsitePage.college_id == college_id)
+        query = select(WebsitePage).where(
+            WebsitePage.college_id == college_id,
+            WebsitePage.is_stale.is_(False),
+        )
         if page_ids:
             query = query.where(WebsitePage.id.in_(page_ids))
 
@@ -80,6 +84,24 @@ class KnowledgeService:
         chunks_skipped = 0
 
         for page in pages:
+            # Retire old published evidence before attempting to embed the new
+            # version. This is committed separately so an embedding outage does
+            # not leave stale page content searchable.
+            await session.execute(
+                update(KnowledgeChunk)
+                .where(
+                    KnowledgeChunk.college_id == college_id,
+                    KnowledgeChunk.source_type == "OFFICIAL_WEBSITE",
+                    KnowledgeChunk.source_id == page.id,
+                    KnowledgeChunk.status.in_(["PENDING_REVIEW", "APPROVED", "PUBLISHED"]),
+                )
+                .values(status="STALE", is_active=False, updated_at=datetime.now(timezone.utc))
+            )
+            await session.commit()
+            await set_rls_context(
+                session, college_id=college_id, user_id=None, is_super_admin=False
+            )
+
             # WebsitePage stores the normalized content in cleaned_text. Older
             # code paths may still populate cleaned_content, so keep a safe
             # fallback while preserving the canonical schema.
@@ -99,7 +121,7 @@ class KnowledgeService:
 
             for p_chunk in processed_chunks:
                 # Deduplication check by college_id + content_hash
-                existing_stmt = select(KnowledgeChunk.id).where(
+                existing_stmt = select(KnowledgeChunk).where(
                     and_(
                         KnowledgeChunk.college_id == college_id,
                         KnowledgeChunk.source_type == "OFFICIAL_WEBSITE",
@@ -108,17 +130,44 @@ class KnowledgeService:
                     )
                 )
                 existing = await session.execute(existing_stmt)
-                if existing.scalar_one_or_none():
+                existing_chunk = existing.scalar_one_or_none()
+                if existing_chunk and existing_chunk.status not in ("STALE", "SUPERSEDED"):
                     chunks_skipped += 1
                     continue
 
                 # Generate vector embedding (768-dim). Fail loudly so the task can be
                 # marked failed instead of silently storing a non-semantic fallback vector.
+                old_metadata = existing_chunk.chunk_metadata or {} if existing_chunk else {}
+                old_embedding_matches = (
+                    existing_chunk is not None
+                    and old_metadata.get("embedding_model") == embedding_service.model_name
+                    and existing_chunk.embedding is not None
+                )
                 try:
-                    embedding_vector = await embedding_service.get_embedding(p_chunk.chunk_text)
+                    embedding_vector = (
+                        existing_chunk.embedding
+                        if old_embedding_matches
+                        else await embedding_service.get_embedding(p_chunk.chunk_text)
+                    )
                 except Exception as exc:
                     logger.error("Website knowledge indexing failed for college %s page %s: %s", college_id, page.id, exc)
                     raise RuntimeError(f"Embedding generation failed for website chunk: {exc}") from exc
+
+                if existing_chunk:
+                    existing_chunk.source_url = p_chunk.source_url
+                    existing_chunk.category = p_chunk.category
+                    existing_chunk.heading = p_chunk.heading
+                    existing_chunk.chunk_text = p_chunk.chunk_text
+                    existing_chunk.chunk_metadata = {
+                        **(p_chunk.metadata or {}),
+                        "embedding_model": embedding_service.model_name,
+                    }
+                    existing_chunk.embedding = embedding_vector
+                    existing_chunk.status = "PENDING_REVIEW"
+                    existing_chunk.is_active = False
+                    existing_chunk.updated_at = datetime.now(timezone.utc)
+                    chunks_created += 1
+                    continue
 
                 new_chunk = KnowledgeChunk(
                     id=uuid.uuid4(),
@@ -130,7 +179,7 @@ class KnowledgeService:
                     heading=p_chunk.heading,
                     content_hash=p_chunk.content_hash,
                     chunk_text=p_chunk.chunk_text,
-                    chunk_metadata=p_chunk.metadata,
+                    chunk_metadata={**(p_chunk.metadata or {}), "embedding_model": embedding_service.model_name},
                     embedding=embedding_vector,
                     status="PENDING_REVIEW",  # Never auto-publish
                     is_active=False,
@@ -231,7 +280,7 @@ class KnowledgeService:
 
             for p_chunk in processed_chunks:
                 # Deduplication check
-                existing_stmt = select(KnowledgeChunk.id).where(
+                existing_stmt = select(KnowledgeChunk).where(
                     and_(
                         KnowledgeChunk.college_id == college_id,
                         KnowledgeChunk.source_type == "PDF",
@@ -240,7 +289,11 @@ class KnowledgeService:
                     )
                 )
                 existing = await session.execute(existing_stmt)
-                if existing.scalar_one_or_none():
+                existing_chunk = existing.scalar_one_or_none()
+                if existing_chunk and (
+                    (existing_chunk.chunk_metadata or {}).get("embedding_model") == embedding_service.model_name
+                    and existing_chunk.embedding is not None
+                ):
                     chunks_skipped += 1
                     continue
 
@@ -249,6 +302,20 @@ class KnowledgeService:
                 except Exception as exc:
                     logger.error("Document knowledge indexing failed for college %s document %s page %s: %s", college_id, document_id, page.id, exc)
                     raise RuntimeError(f"Embedding generation failed for document chunk: {exc}") from exc
+
+                if existing_chunk:
+                    existing_chunk.source_url = p_chunk.source_url
+                    existing_chunk.page_number = page.page_number
+                    existing_chunk.category = p_chunk.category
+                    existing_chunk.heading = p_chunk.heading
+                    existing_chunk.chunk_text = p_chunk.chunk_text
+                    existing_chunk.chunk_metadata = {**(p_chunk.metadata or {}), "embedding_model": embedding_service.model_name}
+                    existing_chunk.embedding = embedding_vector
+                    existing_chunk.status = "PENDING_REVIEW"
+                    existing_chunk.is_active = False
+                    existing_chunk.updated_at = datetime.now(timezone.utc)
+                    chunks_created += 1
+                    continue
 
                 new_chunk = KnowledgeChunk(
                     id=uuid.uuid4(),
@@ -260,7 +327,7 @@ class KnowledgeService:
                     heading=p_chunk.heading,
                     content_hash=p_chunk.content_hash,
                     chunk_text=p_chunk.chunk_text,
-                    chunk_metadata=p_chunk.metadata,
+                    chunk_metadata={**(p_chunk.metadata or {}), "embedding_model": embedding_service.model_name},
                     embedding=embedding_vector,
                     status="PENDING_REVIEW",  # Never auto-publish
                     is_active=False,

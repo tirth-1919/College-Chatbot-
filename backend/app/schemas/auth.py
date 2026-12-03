@@ -32,7 +32,9 @@ class VerifyEmailRequest(BaseModel):
 class TokenResponse(BaseModel):
     """Returned payload upon successful authentication."""
 
-    access_token: str
+    # Tokens are delivered in HttpOnly cookies; response fields remain optional
+    # for clients during a rolling upgrade.
+    access_token: Optional[str] = None
     token_type: str = "bearer"
     expires_in_minutes: int
     user_id: uuid.UUID
@@ -47,7 +49,7 @@ class TokenResponse(BaseModel):
 class RefreshTokenRequest(BaseModel):
     """Payload for refreshing an expired access token."""
 
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 
 class ForgotPasswordRequest(BaseModel):

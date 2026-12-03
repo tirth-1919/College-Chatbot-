@@ -1,5 +1,5 @@
 export interface AuthSessionTokens {
-  access_token: string;
+  access_token?: string | null;
   refresh_token?: string | null;
   user_id?: string;
   email?: string;
@@ -14,27 +14,12 @@ export const AUTH_SESSION_INVALID_KEY = "auth_session_invalid";
 export function persistAuthSession(tokens: AuthSessionTokens): void {
   if (typeof window === "undefined") return;
 
-  localStorage.setItem("auth_token", tokens.access_token);
-  if (tokens.refresh_token) {
-    localStorage.setItem("refresh_token", tokens.refresh_token);
-  } else {
-    localStorage.removeItem("refresh_token");
-  }
+  // Session credentials are HttpOnly cookies; localStorage stores only UI state.
+  localStorage.removeItem("auth_token");
+  localStorage.removeItem("refresh_token");
+  localStorage.setItem("auth_session_active", "1");
   localStorage.removeItem(AUTH_SESSION_INVALID_KEY);
-
-  if (tokens.user_id && tokens.email && tokens.role) {
-    localStorage.setItem(
-      "user_profile",
-      JSON.stringify({
-        id: tokens.user_id,
-        email: tokens.email,
-        full_name: tokens.full_name || "",
-        role: tokens.role,
-        college_id: tokens.college_id || undefined,
-        is_verified: Boolean(tokens.is_verified),
-      })
-    );
-  }
+  localStorage.removeItem("user_profile");
 
   if (tokens.college_id) {
     const previousCollegeId = localStorage.getItem("selected_college_id");
@@ -54,6 +39,8 @@ export function markAuthSessionInvalid(): void {
   if (typeof window === "undefined") return;
   localStorage.removeItem("auth_token");
   localStorage.removeItem("refresh_token");
+  localStorage.removeItem("auth_session_active");
+  localStorage.removeItem("csrf_token");
   localStorage.removeItem("user_profile");
   localStorage.setItem(AUTH_SESSION_INVALID_KEY, "true");
   window.dispatchEvent(new Event("auth-session-invalid"));
@@ -63,6 +50,8 @@ export function clearAuthSession(): void {
   if (typeof window === "undefined") return;
   localStorage.removeItem("auth_token");
   localStorage.removeItem("refresh_token");
+  localStorage.removeItem("auth_session_active");
+  localStorage.removeItem("csrf_token");
   localStorage.removeItem(AUTH_SESSION_INVALID_KEY);
   localStorage.removeItem("user_profile");
   localStorage.removeItem("selected_college_id");

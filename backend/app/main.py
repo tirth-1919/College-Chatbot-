@@ -5,6 +5,7 @@ tenant middleware, API routers, Sentry monitoring, and OpenAPI documentation.
 """
 
 from contextlib import asynccontextmanager
+import hmac
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -19,6 +20,7 @@ from app.middleware.security_middleware import (
     RequestSizeLimitMiddleware,
 )
 from app.middleware.tenant_middleware import TenantMiddleware
+from app.middleware.rate_limit import close_rate_limit_redis
 
 
 @asynccontextmanager
@@ -30,7 +32,10 @@ async def lifespan(app: FastAPI):
     init_sentry()
 
     logger.info("OpenAPI Documentation available at: /docs")
-    yield
+    try:
+        yield
+    finally:
+        await close_rate_limit_redis(app)
     logger.info("Shutting down %s...", settings.PROJECT_NAME)
 
 
@@ -44,6 +49,19 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def cookie_session_csrf_guard(request: Request, call_next):
+    """Require same-origin intent for unsafe requests authenticated by cookies."""
+    has_session_cookie = request.cookies.get("access_token") or request.cookies.get("refresh_token")
+    if has_session_cookie and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        csrf_cookie = request.cookies.get("csrf_token", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        if origin not in settings.BACKEND_CORS_ORIGINS or not csrf_cookie or not hmac.compare_digest(csrf_cookie, csrf_header):
+            return JSONResponse(status_code=403, content={"detail": "CSRF validation failed."})
+    return await call_next(request)
 
 # 1. Live HTTP Access Log (outermost — captures full round-trip time)
 app.add_middleware(AccessLogMiddleware)
@@ -64,7 +82,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Process-Time-Ms"],
+    expose_headers=["X-Request-ID", "X-Process-Time-Ms", "X-CSRF-Token"],
 )
 
 # 6. Tenant Scoping Middleware

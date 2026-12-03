@@ -1,9 +1,21 @@
-function getApiBase(): string {
+export function getApiBase(): string {
   const envUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
   if (typeof window !== "undefined" && window.location.hostname === "127.0.0.1") {
     return envUrl.replace("localhost", "127.0.0.1");
   }
   return envUrl;
+}
+
+export function resolveApiAssetUrl(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = getApiBase();
+  if (value.startsWith("/api/v1/")) return `${base}${value.slice("/api/v1".length)}`;
+  try {
+    return new URL(value, base).toString();
+  } catch {
+    return value;
+  }
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -12,22 +24,19 @@ async function refreshAccessToken(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
-    const refreshToken = localStorage.getItem("admin_refresh_token");
-    if (!refreshToken) return null;
-
     try {
+      const csrf = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length) || "";
       const response = await fetch(`${getApiBase()}/auth/refresh`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
       });
       const payload = await response.json();
       const data = payload?.data;
-      if (!response.ok || !data?.access_token) return null;
+      if (!response.ok || !data?.user_id) return null;
 
-      localStorage.setItem("admin_auth_token", data.access_token);
-      if (data.refresh_token) localStorage.setItem("admin_refresh_token", data.refresh_token);
-      return data.access_token;
+      localStorage.setItem("admin_session_active", "1");
+      return "cookie-session";
     } catch {
       return null;
     }
@@ -40,11 +49,124 @@ async function refreshAccessToken(): Promise<string | null> {
   }
 }
 
+export interface AdminApiRequestOptions extends RequestInit {
+  bypassCache?: boolean;
+  forceFresh?: boolean;
+}
+
+interface CacheEntry<T> {
+  data: { success: boolean; message?: string; data?: T; error?: string };
+  timestamp: number;
+}
+
+const adminCache = new Map<string, CacheEntry<any>>();
+const adminInFlight = new Map<string, Promise<any>>();
+const CACHE_FRESH_TTL_MS = 60000; // 60s fresh window for instant admin click-throughs
+
+export function getAdminCacheKey(endpoint: string): string {
+  const token = typeof window !== "undefined" ? localStorage.getItem("admin_session_active") : null;
+  const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") : null;
+  return `${token ? token.slice(-8) : "anon"}:${collegeId || "global"}:${endpoint}`;
+}
+
+export function getCachedAdminData<T>(endpoint: string): T | null {
+  const isTest = typeof process !== "undefined" && process.env?.NODE_ENV === "test";
+  if (isTest) return null;
+  const cacheKey = getAdminCacheKey(endpoint);
+  const entry = adminCache.get(cacheKey);
+  if (entry && entry.data?.success && entry.data.data !== undefined) {
+    return entry.data.data as T;
+  }
+  return null;
+}
+
+export function invalidateAdminCache(pattern?: string) {
+  if (!pattern) {
+    adminCache.clear();
+    return;
+  }
+  adminCache.forEach((_, key) => {
+    if (key.includes(pattern)) {
+      adminCache.delete(key);
+    }
+  });
+}
+
+export async function prefetchAdminApi<T>(endpoint: string, options: AdminApiRequestOptions = {}): Promise<void> {
+  const cacheKey = getAdminCacheKey(endpoint);
+  const entry = adminCache.get(cacheKey);
+  if (entry && Date.now() - entry.timestamp < CACHE_FRESH_TTL_MS) return;
+  if (adminInFlight.has(cacheKey)) return;
+  try {
+    await adminApiRequest<T>(endpoint, options);
+  } catch {
+    // Ignore prefetch errors
+  }
+}
+
 export async function adminApiRequest<T>(
   endpoint: string,
-  options: RequestInit = {}
+  options: AdminApiRequestOptions = {}
 ): Promise<{ success: boolean; message?: string; data?: T; error?: string }> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("admin_auth_token") : null;
+  const method = (options.method || "GET").toUpperCase();
+  const isGet = method === "GET";
+  const cacheKey = getAdminCacheKey(endpoint);
+  const isTest = typeof process !== "undefined" && process.env?.NODE_ENV === "test";
+  const isCacheable = isGet && !endpoint.startsWith("/auth/") && !options.bypassCache && !options.forceFresh && !isTest;
+
+  // 1. Instant Cache Retrieval for GET requests
+  if (isCacheable) {
+    const cached = adminCache.get(cacheKey);
+    if (cached) {
+      // Revalidate in background if stale
+      if (Date.now() - cached.timestamp > CACHE_FRESH_TTL_MS && !adminInFlight.has(cacheKey)) {
+        rawAdminApiRequest<T>(endpoint, options)
+          .then((fresh) => {
+            if (fresh.success && fresh.data) {
+              adminCache.set(cacheKey, { data: fresh, timestamp: Date.now() });
+            }
+          })
+          .catch(() => {});
+      }
+      return cached.data;
+    }
+  }
+
+  // 2. In-flight request deduplication
+  if (isCacheable && adminInFlight.has(cacheKey)) {
+    return adminInFlight.get(cacheKey)!;
+  }
+
+  const promise = (async () => {
+    try {
+      const result = await rawAdminApiRequest<T>(endpoint, options);
+      if (isCacheable && result.success && result.data) {
+        adminCache.set(cacheKey, { data: result, timestamp: Date.now() });
+      } else if (!isGet && result.success) {
+        // Mutation invalidated related endpoints
+        const prefix = endpoint.split("/")[1] || "";
+        if (prefix) invalidateAdminCache(prefix);
+      }
+      return result;
+    } finally {
+      if (isCacheable) {
+        adminInFlight.delete(cacheKey);
+      }
+    }
+  })();
+
+  if (isCacheable) {
+    adminInFlight.set(cacheKey, promise);
+  }
+
+  return promise;
+}
+
+async function rawAdminApiRequest<T>(
+  endpoint: string,
+  options: AdminApiRequestOptions = {}
+): Promise<{ success: boolean; message?: string; data?: T; error?: string }> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("admin_session_active") : null;
   const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") : null;
 
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -54,23 +176,24 @@ export async function adminApiRequest<T>(
     headers.set("X-College-ID", collegeId);
   }
 
+  const csrf = typeof document !== "undefined" ? document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length) || "" : "";
+  if (csrf && !["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrf);
   const isAuthExchange = endpoint === "/auth/login" || endpoint === "/auth/refresh";
-  const makeRequest = (accessToken: string | null) => {
+  const makeRequest = () => {
     const requestHeaders = new Headers(headers);
     requestHeaders.delete("Authorization");
-    if (accessToken && !isAuthExchange) requestHeaders.set("Authorization", `Bearer ${accessToken}`);
-    return fetch(`${getApiBase()}${endpoint}`, { ...options, headers: requestHeaders });
+    return fetch(`${getApiBase()}${endpoint}`, { ...options, headers: requestHeaders, credentials: "include" });
   };
 
   try {
-    let res = await makeRequest(token);
+    let res = await makeRequest();
     if (res.status === 401 && token && !isAuthExchange && typeof window !== "undefined") {
       const refreshedToken = await refreshAccessToken();
       if (refreshedToken) {
-        res = await makeRequest(refreshedToken);
-      } else if (localStorage.getItem("admin_auth_token") === token) {
+        res = await makeRequest();
+      } else if (localStorage.getItem("admin_session_active") === token) {
         // Do not let a delayed request from an older tab erase a newer login.
-        localStorage.removeItem("admin_auth_token");
+        localStorage.removeItem("admin_session_active");
         localStorage.removeItem("admin_refresh_token");
         localStorage.removeItem("admin_college_id");
         localStorage.removeItem("admin_user");

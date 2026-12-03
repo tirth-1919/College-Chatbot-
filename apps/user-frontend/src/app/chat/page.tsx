@@ -6,20 +6,155 @@ import {
   chatService,
   ChatSessionData,
   ChatMessageData,
+  SimilarConversationSuggestionData,
   generateUUID,
+  forgetVisitorToken,
   hasVisitorToken,
+  rememberVisitorToken,
 } from "@/services/chat-service";
 import { collegeService } from "@/services/college-service";
 import { College } from "@/types/college";
 import { AUTH_SESSION_INVALID_KEY } from "@/lib/auth-session";
+import { useAuth } from "@/hooks/use-auth";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { SupportModal } from "@/components/chat/SupportModal";
 import { SwitchCollegeModal } from "@/components/chat/SwitchCollegeModal";
+import { SavedAnswersPanel } from "@/components/chat/SavedAnswersPanel";
 import { useTranslation, SupportedLanguage } from "@/hooks/use-translation";
 
 const STORAGE_PREFIX = "campusai_chat_sessions_";
 const ACTIVE_SESSION_PREFIX = "campusai_chat_active_session_";
+const sessionIdsInMemory = new Map<string, string[]>();
+const activeSessionIdsInMemory = new Map<string, string>();
+
+function readRememberedSessionIds(collegeId: string): string[] {
+  const key = `${STORAGE_PREFIX}${collegeId}`;
+  const inMemory = sessionIdsInMemory.get(collegeId);
+  if (inMemory) return [...inMemory];
+
+  let storedIds: string | null = null;
+  try {
+    storedIds = sessionStorage.getItem(key);
+  } catch (error) {
+    console.warn("Unable to read the temporary chat session index for this tab.", error);
+  }
+  if (storedIds !== null) {
+    try {
+      localStorage.removeItem(key);
+    } catch (error) {
+      console.warn("Unable to remove the legacy chat history cache.", error);
+    }
+    try {
+      const parsed: unknown = JSON.parse(storedIds);
+      const ids = Array.isArray(parsed)
+        ? Array.from(new Set(parsed.filter((id): id is string => typeof id === "string")))
+        : [];
+      sessionIdsInMemory.set(collegeId, ids);
+      return [...ids];
+    } catch (error) {
+      console.warn("Unable to parse the temporary chat session index for this tab.", error);
+      return [...(sessionIdsInMemory.get(collegeId) || [])];
+    }
+  }
+
+  let legacy: string | null = null;
+  try {
+    legacy = localStorage.getItem(key);
+  } catch (error) {
+    console.warn("Unable to read the legacy chat history cache.", error);
+    return [...(sessionIdsInMemory.get(collegeId) || [])];
+  }
+  if (!legacy) return [];
+
+  let ids: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(legacy);
+    ids = Array.isArray(parsed)
+      ? Array.from(new Set(parsed.flatMap((session) =>
+          session && typeof session.id === "string" ? [session.id] : []
+        )))
+      : [];
+  } catch (error) {
+    console.warn("Unable to migrate the legacy chat history cache.", error);
+  }
+  try {
+    sessionStorage.setItem(key, JSON.stringify(ids));
+  } catch (error) {
+    console.warn("Unable to remember chat session IDs for this tab.", error);
+  }
+  try {
+    localStorage.removeItem(key);
+  } catch (error) {
+    console.warn("Unable to remove the legacy chat history cache.", error);
+  }
+  sessionIdsInMemory.set(collegeId, ids);
+  return [...ids];
+}
+
+function rememberSessionIds(collegeId: string, sessionIds: string[]): void {
+  const ids = Array.from(new Set(sessionIds));
+  sessionIdsInMemory.set(collegeId, ids);
+  try {
+    sessionStorage.setItem(
+      `${STORAGE_PREFIX}${collegeId}`,
+      JSON.stringify(ids)
+    );
+  } catch (error) {
+    console.warn("Unable to remember chat session IDs for this tab.", error);
+  }
+}
+
+function forgetSessionId(collegeId: string, sessionId: string): void {
+  rememberSessionIds(
+    collegeId,
+    readRememberedSessionIds(collegeId).filter((rememberedId) => rememberedId !== sessionId)
+  );
+}
+
+function readActiveSessionId(collegeId: string): string | null {
+  const key = `${ACTIVE_SESSION_PREFIX}${collegeId}`;
+  const inMemory = activeSessionIdsInMemory.get(collegeId);
+  if (inMemory) return inMemory;
+
+  let current: string | null = null;
+  try {
+    current = sessionStorage.getItem(key);
+  } catch (error) {
+    console.warn("Unable to read the temporary active chat selection for this tab.", error);
+  }
+  if (current !== null) {
+    try {
+      localStorage.removeItem(key);
+    } catch (error) {
+      console.warn("Unable to remove the legacy active chat selection.", error);
+    }
+    if (current) activeSessionIdsInMemory.set(collegeId, current);
+    return current || null;
+  }
+
+  let legacy: string | null = null;
+  try {
+    legacy = localStorage.getItem(key);
+  } catch (error) {
+    console.warn("Unable to read the legacy active chat selection.", error);
+    return activeSessionIdsInMemory.get(collegeId) || null;
+  }
+  if (!legacy) return null;
+
+  try {
+    sessionStorage.setItem(key, legacy);
+  } catch (error) {
+    console.warn("Unable to remember the active chat session for this tab.", error);
+  }
+  try {
+    localStorage.removeItem(key);
+  } catch (error) {
+    console.warn("Unable to remove the legacy active chat selection.", error);
+  }
+  activeSessionIdsInMemory.set(collegeId, legacy);
+  return legacy;
+}
 
 function cleanToken(str: string): string {
   return str.toLowerCase().replace(/['".,\/#!$%\^&\*;:{}=\-_`~()]/g, " ").replace(/\s+/g, " ").trim();
@@ -83,12 +218,13 @@ function isPureCollegeSelection(prompt: string, college: College): boolean {
 
 function hasAuthenticatedUser(): boolean {
   return typeof window !== "undefined" && Boolean(
-    localStorage.getItem("auth_token") && !localStorage.getItem(AUTH_SESSION_INVALID_KEY)
+    localStorage.getItem("auth_session_active") && !localStorage.getItem(AUTH_SESSION_INVALID_KEY)
   );
 }
 
 export default function ChatPage() {
   const router = useRouter();
+  const { user } = useAuth();
   const { lang, changeLanguage } = useTranslation();
 
   const [colleges, setColleges] = useState<College[]>([]);
@@ -97,18 +233,36 @@ export default function ChatPage() {
   const [collegeContextReady, setCollegeContextReady] = useState(false);
   const [sessions, setSessions] = useState<ChatSessionData[]>([]);
   const [historySessions, setHistorySessions] = useState<ChatSessionData[]>([]);
+  const [archivedSessions, setArchivedSessions] = useState<ChatSessionData[]>([]);
+  const [showingArchivedSessions, setShowingArchivedSessions] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageData[]>([]);
+  const [conversationSummary, setConversationSummary] = useState<string | null>(null);
+  const [summaryMessageCount, setSummaryMessageCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isSwitchCollegeOpen, setIsSwitchCollegeOpen] = useState(false);
+  const [isSavedAnswersOpen, setIsSavedAnswersOpen] = useState(false);
+  const [similarTopicLookup, setSimilarTopicLookup] = useState<{
+    sessionId: string;
+    userId: string;
+    loading: boolean;
+    error: boolean;
+    suggestions: SimilarConversationSuggestionData[];
+  } | null>(null);
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
+  const similarTopicRequestRef = useRef(0);
 
   const messagesRef = useRef<ChatMessageData[]>([]);
   messagesRef.current = messages;
+
+  useEffect(() => {
+    setConversationSummary(null);
+    setSummaryMessageCount(0);
+  }, [activeSessionId]);
 
   const collegeIdRef = useRef("");
   collegeIdRef.current = collegeId;
@@ -116,9 +270,33 @@ export default function ChatPage() {
   const collegesRef = useRef<College[]>([]);
   collegesRef.current = colleges;
 
+  const authenticatedUserIdRef = useRef<string | null>(null);
+  authenticatedUserIdRef.current = user?.id || null;
+  const visibleHistorySessions = showingArchivedSessions && user
+    ? archivedSessions
+    : historySessions;
   const historyLoadSessionRef = useRef<string | null>(null);
   const loadingCollegeIdsRef = useRef(new Set<string>());
   const initialLoadedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(STORAGE_PREFIX)) {
+          readRememberedSessionIds(key.slice(STORAGE_PREFIX.length));
+        } else if (key.startsWith(ACTIVE_SESSION_PREFIX)) {
+          readActiveSessionId(key.slice(ACTIVE_SESSION_PREFIX.length));
+        }
+      }
+    } catch (error) {
+      console.warn("Unable to migrate legacy chat history indexes from browser storage.", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    setArchivedSessions([]);
+    setShowingArchivedSessions(false);
+  }, [user?.id]);
 
   const mergeHistorySessions = useCallback((incoming: ChatSessionData[]) => {
     if (!incoming.length) return;
@@ -131,6 +309,42 @@ export default function ChatPage() {
     });
   }, []);
 
+  const findSimilarPreviousQuestions = useCallback((
+    sessionId: string,
+    requestedCollegeId: string,
+    question: string
+  ) => {
+    const requestId = ++similarTopicRequestRef.current;
+    if (!user || user.role !== "STUDENT") {
+      setSimilarTopicLookup(null);
+      return;
+    }
+
+    const requestedUserId = user.id;
+    setSimilarTopicLookup({
+      sessionId,
+      userId: requestedUserId,
+      loading: true,
+      error: false,
+      suggestions: [],
+    });
+    void chatService
+      .findSimilarPreviousQuestions(sessionId, requestedCollegeId, question)
+      .then((result) => {
+        if (
+          requestId !== similarTopicRequestRef.current ||
+          authenticatedUserIdRef.current !== requestedUserId
+        ) return;
+        setSimilarTopicLookup({
+          sessionId,
+          userId: requestedUserId,
+          loading: false,
+          error: !result.success || !Array.isArray(result.data),
+          suggestions: result.data || [],
+        });
+      });
+  }, [user]);
+
   // Fetch registered colleges directory on mount
   useEffect(() => {
     collegeService.getColleges(true).then((res) => {
@@ -140,35 +354,17 @@ export default function ChatPage() {
     });
   }, []);
 
-  // Keep the history list across college changes. Each server request remains
-  // scoped to one college; anonymous sessions are read only from this browser.
-  // Local history is rendered immediately, even when no college is selected or
-  // the college directory has not finished loading yet.
+  // Chat content is always fetched from the server. Anonymous session IDs are
+  // only a tab-scoped index; the backend validates each visitor capability.
   useEffect(() => {
     let cancelled = false;
-    const readLocalHistories = () => {
-      const localSessions: ChatSessionData[] = [];
-      for (const key of Object.keys(localStorage)) {
-        if (!key.startsWith(STORAGE_PREFIX)) continue;
-        try {
-          const cached = JSON.parse(localStorage.getItem(key) || "[]") as ChatSessionData[];
-          if (Array.isArray(cached)) {
-            localSessions.push(...cached.filter((session) =>
-              session.college_id && session.local_state !== "unavailable" &&
-              (hasAuthenticatedUser() || hasVisitorToken(session.id))
-            ));
-          }
-        } catch {}
-      }
-      const unique = new Map(localSessions.map((session) => [session.id, session]));
-      return Array.from(unique.values()).sort((a, b) =>
-        (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
-      );
-    };
-
-    setHistorySessions(readLocalHistories());
     const loadAllHistories = async () => {
-      if (hasAuthenticatedUser() && colleges.length) {
+      if (!colleges.length) {
+        setHistorySessions([]);
+        return;
+      }
+
+      if (hasAuthenticatedUser()) {
         try {
           const results = await Promise.all(colleges.map((college) => chatService.listSessions(college.id)));
           if (!cancelled) {
@@ -178,22 +374,47 @@ export default function ChatPage() {
               (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
             ));
           }
-        } catch {
-          // Keep the locally cached history visible if the server is unavailable.
+        } catch (error) {
+          if (!cancelled) {
+            setChatError(error instanceof Error ? error.message : "Unable to load chat history from the server.");
+          }
         }
         return;
       }
 
-      if (!hasAuthenticatedUser()) {
-        const localSessions = readLocalHistories();
-        if (!cancelled) {
-          setHistorySessions(localSessions);
+      const sessionRequests = colleges.flatMap((college) =>
+        readRememberedSessionIds(college.id)
+          .filter(hasVisitorToken)
+          .map((sessionId) => ({
+            collegeId: college.id,
+            request: chatService.getSessionHistory(sessionId, college.id, true),
+          }))
+      );
+      const results = await Promise.all(sessionRequests.map(async ({ collegeId, request }) => ({
+        collegeId,
+        result: await request,
+      })));
+      if (!cancelled) {
+        const validSessions = results.flatMap(({ collegeId, result }) =>
+          result.success && result.data?.college_id === collegeId
+            ? [result.data]
+            : []
+        );
+        const unique = new Map(validSessions.map((session) => [session.id, session]));
+        setHistorySessions(Array.from(unique.values()).sort((a, b) =>
+          (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
+        ));
+        const failed = results.find(({ result }) =>
+          !result.success && result.status !== 403 && result.status !== 404
+        );
+        if (failed) {
+          setChatError(failed.result.error || "Unable to load anonymous chat history from the server.");
         }
       }
     };
     void loadAllHistories();
     return () => { cancelled = true; };
-  }, [colleges]);
+  }, [colleges, user?.id]);
 
   // Redirect expired sessions
   useEffect(() => {
@@ -213,38 +434,60 @@ export default function ChatPage() {
   // Session persistence helpers
   const persistSessions = (cId: string, updatedSessions: ChatSessionData[]) => {
     if (!cId) return;
-    try {
-      const key = `${STORAGE_PREFIX}${cId}`;
-      const previous = JSON.parse(localStorage.getItem(key) || "[]") as ChatSessionData[];
-      const activeIds = new Set(updatedSessions.map((session) => session.id));
-      const unavailable = Array.isArray(previous)
-        ? previous.filter((session) => session.local_state === "unavailable" && !activeIds.has(session.id))
-        : [];
-      localStorage.setItem(key, JSON.stringify([...unavailable, ...updatedSessions]));
-    } catch (e) {}
+    const visitorOwnedIds = readRememberedSessionIds(cId).filter(hasVisitorToken);
+    rememberSessionIds(cId, [
+      ...visitorOwnedIds,
+      ...updatedSessions.map((session) => session.id),
+    ]);
+  };
+
+  const requestSessionTitle = (sessionId: string, cId: string) => {
+    void chatService.generateSessionTitle(sessionId, cId).then((result) => {
+      if (!result.success || !result.data) return;
+      const savedSession = result.data;
+      const title = savedSession.session_title;
+      setSessions((previous) => {
+        const found = previous.some((session) => session.id === sessionId);
+        const updated = found
+          ? previous.map((session) =>
+              session.id === sessionId && session.session_title === "New Conversation"
+                ? { ...session, session_title: title }
+                : session
+            )
+          : [{ ...savedSession, messages: savedSession.messages || [] }, ...previous];
+        persistSessions(cId, updated);
+        return updated;
+      });
+      setHistorySessions((previous) => {
+        const found = previous.some((session) => session.id === sessionId);
+        return found
+          ? previous.map((session) =>
+              session.id === sessionId && session.session_title === "New Conversation"
+                ? { ...session, session_title: title }
+                : session
+            )
+          : [savedSession, ...previous];
+      });
+    });
   };
 
   const persistActiveSession = (cId: string, sessionId: string | null) => {
     if (!cId) return;
+    if (sessionId) activeSessionIdsInMemory.set(cId, sessionId);
+    else activeSessionIdsInMemory.delete(cId);
     try {
       const key = `${ACTIVE_SESSION_PREFIX}${cId}`;
-      if (sessionId) localStorage.setItem(key, sessionId);
-      else localStorage.removeItem(key);
-    } catch (e) {}
+      if (sessionId) sessionStorage.setItem(key, sessionId);
+      else sessionStorage.removeItem(key);
+    } catch (error) {
+      console.warn("Unable to remember the active chat session for this tab.", error);
+    }
   };
 
   const markSessionUnavailable = (cId: string, sessionId: string) => {
     if (!cId) return;
-    try {
-      const key = `${STORAGE_PREFIX}${cId}`;
-      const cached = JSON.parse(localStorage.getItem(key) || "[]") as ChatSessionData[];
-      if (!Array.isArray(cached)) return;
-      const updated = cached.map((session) =>
-        session.id === sessionId ? { ...session, local_state: "unavailable" as const } : session
-      );
-      localStorage.setItem(key, JSON.stringify(updated));
-    } catch (e) {}
-    sessionStorage.removeItem(`campusai_chat_visitor_${sessionId}`);
+    forgetSessionId(cId, sessionId);
+    forgetVisitorToken(sessionId);
   };
 
   const withRequestId = (message: string, requestId?: string) =>
@@ -255,7 +498,7 @@ export default function ChatPage() {
     chatService.getUserPreferences().then((res) => {
       if (res.success && res.data?.preferred_language) {
         const prefLang = res.data.preferred_language as SupportedLanguage;
-        if (["en", "hi", "gu"].includes(prefLang) && prefLang !== lang) {
+        if (["en", "hi", "gu", "hinglish"].includes(prefLang) && prefLang !== lang) {
           changeLanguage(prefLang);
         }
       }
@@ -295,40 +538,30 @@ export default function ChatPage() {
     loadingCollegeIdsRef.current.add(cId);
 
     try {
-      let cachedSessions: ChatSessionData[] = [];
-      try {
-        const raw = localStorage.getItem(`${STORAGE_PREFIX}${cId}`);
-        if (raw) {
-          cachedSessions = JSON.parse(raw);
-        }
-      } catch (e) {}
-
-      cachedSessions = Array.isArray(cachedSessions)
-        ? cachedSessions.filter((session) => session.college_id === cId && session.local_state !== "unavailable")
-        : [];
-
       const authenticated = hasAuthenticatedUser();
-      if (!authenticated && cachedSessions.length > 0) {
-        const preferredId = localStorage.getItem(`${ACTIVE_SESSION_PREFIX}${cId}`);
-        const candidates = [...cachedSessions].sort((a, b) =>
-          a.id === preferredId ? -1 : b.id === preferredId ? 1 : 0
+      const rememberedSessionIds = authenticated ? [] : readRememberedSessionIds(cId);
+      if (!authenticated && rememberedSessionIds.length > 0) {
+        const preferredId = readActiveSessionId(cId);
+        const candidates = [...rememberedSessionIds].sort((a, b) =>
+          a === preferredId ? -1 : b === preferredId ? 1 : 0
         );
         const verified: ChatSessionData[] = [];
-        for (const candidate of candidates) {
-          if (!hasVisitorToken(candidate.id)) {
-            markSessionUnavailable(cId, candidate.id);
+        for (const sessionId of candidates) {
+          if (!hasVisitorToken(sessionId)) {
+            markSessionUnavailable(cId, sessionId);
             continue;
           }
-          const history = await chatService.getSessionHistory(candidate.id, cId);
+          const history = await chatService.getSessionHistory(sessionId, cId, true);
           if (collegeIdRef.current !== cId) return;
-          if (history.success && history.data?.id === candidate.id && history.data.college_id === cId) {
-            verified.push({ ...candidate, ...history.data, messages: history.data.messages || [] });
+          if (history.success && history.data?.id === sessionId && history.data.college_id === cId) {
+            verified.push({ ...history.data, messages: history.data.messages || [] });
             continue;
           }
           if (history.status === 403 || history.status === 404) {
-            markSessionUnavailable(cId, candidate.id);
+            markSessionUnavailable(cId, sessionId);
             continue;
           }
+          setChatError(history.error || "Unable to load anonymous chat history from the server.");
           return;
         }
         if (verified.length > 0) {
@@ -354,7 +587,7 @@ export default function ChatPage() {
         const res = await chatService.listSessions(cId);
         if (collegeIdRef.current !== cId) return;
         if (res.success && res.data && res.data.length > 0) {
-          const preferredId = localStorage.getItem(`${ACTIVE_SESSION_PREFIX}${cId}`);
+          const preferredId = readActiveSessionId(cId);
           const active = res.data.find((session) => session.id === preferredId) || res.data[0];
           setSessions(res.data);
           mergeHistorySessions(res.data);
@@ -412,7 +645,19 @@ export default function ChatPage() {
     chatService.getSessionHistory(activeSessionId, requestedCollegeId).then((res) => {
       if (collegeIdRef.current !== requestedCollegeId || activeSessionRef.current !== activeSessionId) return;
       if (res.success && res.data?.id === activeSessionId && res.data.college_id === requestedCollegeId) {
-        setMessages(res.data.messages || []);
+        const sessionData = res.data;
+        const msgs = sessionData.messages || [];
+        setMessages(msgs);
+        setConversationSummary(sessionData.conversation_summary || null);
+        setSummaryMessageCount(sessionData.summary_message_count || 0);
+        setHistorySessions((prev) =>
+          prev.map((s) => (s.id === activeSessionId ? {
+            ...s,
+            messages: msgs,
+            conversation_summary: sessionData.conversation_summary,
+            summary_message_count: sessionData.summary_message_count || 0,
+          } : s))
+        );
         return;
       }
       if (res.status === 403 || res.status === 404) {
@@ -429,8 +674,59 @@ export default function ChatPage() {
     });
   }, [activeSessionId, sessions, collegeId]);
 
+  useEffect(() => {
+    const expectedSummaryCount =
+      Math.floor(messages.filter((message) => message.sender_role === "assistant").length / 10) * 10;
+    if (!activeSessionId || !collegeId || expectedSummaryCount <= summaryMessageCount) return;
+
+    let cancelled = false;
+    let attempts = 0;
+    let timer: number | undefined;
+    const refreshSummary = async () => {
+      const result = await chatService.getConversationSummary(activeSessionId, collegeId);
+      if (cancelled) return;
+      if (result.success && result.data) {
+        const receivedSummaryCount = result.data.summary_message_count || 0;
+        setConversationSummary(result.data.conversation_summary);
+        setSummaryMessageCount(receivedSummaryCount);
+        setHistorySessions((previous) =>
+          previous.map((item) => item.id === activeSessionId ? {
+            ...item,
+            conversation_summary: result.data!.conversation_summary,
+            summary_message_count: receivedSummaryCount,
+          } : item)
+        );
+        if (receivedSummaryCount >= expectedSummaryCount) return;
+      }
+      attempts += 1;
+      if (attempts < 12 && !cancelled) {
+        timer = window.setTimeout(refreshSummary, 5_000);
+      }
+    };
+
+    timer = window.setTimeout(refreshSummary, 5_000);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeSessionId, collegeId, messages, summaryMessageCount]);
+
+  // Pre-warm top recent sessions in background so side menu clicks render instantly
+  useEffect(() => {
+    if (!historySessions.length) return;
+    const recent = historySessions.slice(0, 4);
+    const timer = setTimeout(() => {
+      recent.forEach((s) => {
+        if (s.college_id && s.id !== activeSessionId) {
+          void chatService.prefetchSession(s.id, s.college_id);
+        }
+      });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [historySessions, activeSessionId]);
+
   // Connect current conversation to a target college
-  const connectToCollege = async (targetCollege: College, pendingQuestion?: string) => {
+  const connectToCollege = async (targetCollege: College) => {
     setChatError(null);
     setCollegeId(targetCollege.id);
     setCollegeName(targetCollege.name);
@@ -438,24 +734,16 @@ export default function ChatPage() {
     localStorage.setItem("selected_college_name", targetCollege.name);
     window.dispatchEvent(new Event("selected-college-change"));
 
-    const title = pendingQuestion
-      ? pendingQuestion.slice(0, 36) + (pendingQuestion.length > 36 ? "..." : "")
-      : `Conversation with ${targetCollege.name}`;
-
-    const created = await chatService.createSession(targetCollege.id, title, lang);
+    const created = await chatService.createSession(targetCollege.id, "New Conversation", lang);
     if (!created.success || !created.data) {
       setChatError(withRequestId(created.error || "Unable to start conversation session.", created.requestId));
       return null;
     }
 
     const newSession: ChatSessionData = { ...created.data, messages: [] };
-    let cachedTargetSessions: ChatSessionData[] = [];
-    try {
-      const raw = localStorage.getItem(`${STORAGE_PREFIX}${targetCollege.id}`);
-      if (raw) cachedTargetSessions = JSON.parse(raw);
-    } catch (e) {}
-    if (!Array.isArray(cachedTargetSessions)) cachedTargetSessions = [];
-
+    const cachedTargetSessions = historySessions.filter(
+      (session) => session.college_id === targetCollege.id
+    );
     const updatedSessions = [newSession, ...cachedTargetSessions.filter((s) => s.id !== newSession.id)];
     setSessions(updatedSessions);
     mergeHistorySessions(updatedSessions);
@@ -494,7 +782,7 @@ export default function ChatPage() {
       // If college name was detected in user's query:
       if (detectedCollege) {
         setIsLoading(true);
-        const newSessionId = await connectToCollege(detectedCollege, trimmed);
+        const newSessionId = await connectToCollege(detectedCollege);
         if (!newSessionId) {
           setIsLoading(false);
           return;
@@ -524,11 +812,13 @@ export default function ChatPage() {
           setSessions(refreshed);
           mergeHistorySessions(refreshed);
           persistSessions(detectedCollege.id, refreshed);
+          requestSessionTitle(newSessionId, detectedCollege.id);
           return;
         }
 
         // User asked a specific question containing the college name
         try {
+          findSimilarPreviousQuestions(newSessionId, detectedCollege.id, trimmed);
           const res = await chatService.sendMessage(newSessionId, trimmed, detectedCollege.id, lang, detectedCollege.name);
           setIsLoading(false);
           if (res.success && res.data) {
@@ -541,6 +831,7 @@ export default function ChatPage() {
             setSessions(refreshed);
             mergeHistorySessions(refreshed);
             persistSessions(detectedCollege.id, refreshed);
+            requestSessionTitle(newSessionId, detectedCollege.id);
           } else {
             setChatError(withRequestId(res.error || "Unable to get an answer.", res.requestId));
           }
@@ -611,7 +902,7 @@ export default function ChatPage() {
 
     // Normal message flow with active college
     let currentSessions = sessions.filter((session) =>
-      session.college_id === currentCollegeId && session.local_state !== "unavailable"
+      session.college_id === currentCollegeId
     );
     let currentSessionId = currentSessions.some((session) => session.id === activeSessionRef.current)
       ? activeSessionRef.current
@@ -621,8 +912,7 @@ export default function ChatPage() {
       (hasAuthenticatedUser() || hasVisitorToken(currentSessionId));
 
     if (!currentSessionId || currentSessions.length === 0 || !activeSessionHasAccess) {
-      const title = trimmed.slice(0, 36) + (trimmed.length > 36 ? "..." : "");
-      const created = await chatService.createSession(currentCollegeId, title, lang);
+      const created = await chatService.createSession(currentCollegeId, "New Conversation", lang);
       if (collegeIdRef.current !== currentCollegeId) return;
       if (!created.success || !created.data) {
         setChatError(withRequestId(created.error || "Unable to create a chat session.", created.requestId));
@@ -654,6 +944,7 @@ export default function ChatPage() {
     const updatedWithUser = [...currentMsgs, userMsg];
     setMessages(updatedWithUser);
     setIsLoading(true);
+    findSimilarPreviousQuestions(currentSessionId, currentCollegeId, trimmed);
 
     try {
       const res = await chatService.sendMessage(currentSessionId, trimmed, currentCollegeId, lang, currentCollegeName);
@@ -669,9 +960,7 @@ export default function ChatPage() {
           if (s.id === currentSessionId) {
             return {
               ...s,
-              session_title: s.session_title === "New Conversation"
-                ? (trimmed.slice(0, 36) + (trimmed.length > 36 ? "..." : ""))
-                : s.session_title,
+              archived_at: null,
               messages: allMessages.filter(
                 (m) =>
                   m.session_id === currentSessionId ||
@@ -688,6 +977,12 @@ export default function ChatPage() {
         setSessions(refreshed);
         mergeHistorySessions(refreshed);
         persistSessions(currentCollegeId, refreshed);
+        setArchivedSessions((previous) =>
+          previous.filter((session) => session.id !== currentSessionId)
+        );
+        if (currentSessions.some((session) => session.id === currentSessionId && session.session_title === "New Conversation")) {
+          requestSessionTitle(currentSessionId, currentCollegeId);
+        }
       } else {
         setMessages(currentMsgs);
         if (res.status === 403 || res.status === 404) {
@@ -737,6 +1032,9 @@ export default function ChatPage() {
         activeId = switchRes.data.id;
         setActiveSessionId(activeId);
         persistActiveSession(targetCollege.id, activeId);
+        if (switchRes.data.visitor_token) {
+          rememberVisitorToken(activeId, switchRes.data.visitor_token);
+        }
       } else {
         // If switching fails, start a new session for the target college
         activeId = null;
@@ -752,7 +1050,7 @@ export default function ChatPage() {
     window.dispatchEvent(new Event("selected-college-change"));
 
     if (!activeId) {
-      const newSession = await chatService.createSession(targetCollege.id, pendingQuestion.slice(0, 36), lang);
+      const newSession = await chatService.createSession(targetCollege.id, "New Conversation", lang);
       if (newSession.success && newSession.data) {
         activeId = newSession.data.id;
         setActiveSessionId(activeId);
@@ -763,6 +1061,7 @@ export default function ChatPage() {
     if (!activeId) return;
 
     // 4. Process pending question using new college's approved knowledge
+    findSimilarPreviousQuestions(activeId, targetCollege.id, pendingQuestion);
     setIsLoading(true);
     try {
       const res = await chatService.sendMessage(activeId, pendingQuestion, targetCollege.id, lang, targetCollege.name);
@@ -770,6 +1069,7 @@ export default function ChatPage() {
       if (res.success && res.data) {
         const assistantMsg = res.data;
         setMessages((prev) => [...prev, assistantMsg]);
+        requestSessionTitle(activeId, targetCollege.id);
       } else {
         setChatError(withRequestId(res.error || "Unable to answer question for the new college.", res.requestId));
       }
@@ -814,13 +1114,13 @@ export default function ChatPage() {
       if (res.success && res.data) {
         newSessionId = res.data.id;
         if (res.data.visitor_token && typeof window !== "undefined") {
-          sessionStorage.setItem(`campusai_chat_visitor_${newSessionId}`, res.data.visitor_token);
+          rememberVisitorToken(newSessionId, res.data.visitor_token);
         }
       }
     }
 
     if (!newSessionId) {
-      const created = await chatService.createSession(targetCollege.id, "Conversation with " + targetCollege.name, lang);
+      const created = await chatService.createSession(targetCollege.id, "New Conversation", lang);
       if (created.success && created.data) {
         newSessionId = created.data.id;
       }
@@ -859,6 +1159,7 @@ export default function ChatPage() {
   // Session Actions (New, Rename, Delete, Clear)
   const handleNewSession = async () => {
     setChatError(null);
+    setShowingArchivedSessions(false);
 
     // If no college is connected, new conversation goes to welcome screen
     if (!collegeId) {
@@ -890,7 +1191,7 @@ export default function ChatPage() {
   };
 
   const handleRenameSession = async (id: string, newTitle: string) => {
-    const targetSession = historySessions.find((session) => session.id === id);
+    const targetSession = visibleHistorySessions.find((session) => session.id === id);
     if (!targetSession?.college_id) return;
     const result = await chatService.renameSession(id, newTitle, targetSession.college_id);
     if (!result.success) {
@@ -898,20 +1199,20 @@ export default function ChatPage() {
       return;
     }
     const renamed = { ...targetSession, session_title: newTitle };
-    setHistorySessions((previous) => previous.map((session) => session.id === id ? renamed : session));
+    if (showingArchivedSessions) {
+      setArchivedSessions((previous) => previous.map((session) => session.id === id ? renamed : session));
+    } else {
+      setHistorySessions((previous) => previous.map((session) => session.id === id ? renamed : session));
+    }
     if (targetSession.college_id === collegeId) {
       const updated = sessions.map((session) => session.id === id ? renamed : session);
       setSessions(updated);
       persistSessions(targetSession.college_id, updated);
-    } else {
-      const raw = localStorage.getItem(`${STORAGE_PREFIX}${targetSession.college_id}`);
-      const cached = raw ? JSON.parse(raw) as ChatSessionData[] : [];
-      persistSessions(targetSession.college_id, cached.map((session) => session.id === id ? renamed : session));
     }
   };
 
   const handleDeleteSession = async (id: string) => {
-    const targetSession = historySessions.find((session) => session.id === id);
+    const targetSession = visibleHistorySessions.find((session) => session.id === id);
     if (!targetSession?.college_id) return;
     const result = await chatService.deleteSession(id, targetSession.college_id);
     if (!result.success) {
@@ -919,12 +1220,10 @@ export default function ChatPage() {
       return;
     }
     setHistorySessions((previous) => previous.filter((session) => session.id !== id));
+    setArchivedSessions((previous) => previous.filter((session) => session.id !== id));
     const collegeSessions = targetSession.college_id === collegeId
       ? sessions
-      : (() => {
-          try { return JSON.parse(localStorage.getItem(`${STORAGE_PREFIX}${targetSession.college_id}`) || "[]") as ChatSessionData[]; }
-          catch { return []; }
-        })();
+      : historySessions.filter((session) => session.college_id === targetSession.college_id);
     const remaining = collegeSessions.filter((session) => session.id !== id);
     if (targetSession.college_id === collegeId) setSessions(remaining);
     persistSessions(targetSession.college_id, remaining);
@@ -942,6 +1241,64 @@ export default function ChatPage() {
     }
   };
 
+  const handleToggleArchivedSessions = async () => {
+    if (showingArchivedSessions) {
+      setShowingArchivedSessions(false);
+      return;
+    }
+    const requestedUserId = user?.id;
+    if (!requestedUserId) return;
+
+    setChatError(null);
+    const results = await Promise.all(
+      colleges.map((college) => chatService.listSessions(college.id, true))
+    );
+    if (authenticatedUserIdRef.current !== requestedUserId) return;
+    const failedResult = results.find((result) => !result.success);
+    if (failedResult) {
+      setChatError(failedResult.error || "Unable to load archived conversations.");
+      return;
+    }
+
+    const allArchived = results.flatMap((result) => result.data || []);
+    const unique = new Map(allArchived.map((session) => [session.id, session]));
+    setArchivedSessions(Array.from(unique.values()).sort((a, b) =>
+      (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
+    ));
+    setShowingArchivedSessions(true);
+  };
+
+  const handleRestoreSession = async (id: string) => {
+    const targetSession = archivedSessions.find((session) => session.id === id);
+    if (!targetSession?.college_id) return;
+
+    const result = await chatService.restoreSession(id, targetSession.college_id);
+    if (!result.success || !result.data) {
+      setChatError(result.error || "Unable to restore the conversation.");
+      return;
+    }
+
+    const restored = {
+      ...targetSession,
+      ...result.data,
+      archived_at: null,
+      messages: result.data.messages || targetSession.messages || [],
+    };
+    setArchivedSessions((previous) => previous.filter((session) => session.id !== id));
+    setHistorySessions((previous) =>
+      [restored, ...previous.filter((session) => session.id !== id)].sort((a, b) =>
+        (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
+      )
+    );
+
+    const collegeSessions = targetSession.college_id === collegeId
+      ? sessions
+      : historySessions.filter((session) => session.college_id === targetSession.college_id);
+    const updated = [restored, ...collegeSessions.filter((session) => session.id !== id)];
+    if (targetSession.college_id === collegeId) setSessions(updated);
+    persistSessions(targetSession.college_id, updated);
+  };
+
   const handleClearSession = () => {
     setMessages([]);
     if (activeSessionId && collegeId) {
@@ -949,6 +1306,95 @@ export default function ChatPage() {
       setSessions(updated);
       persistSessions(collegeId, updated);
     }
+  };
+
+  const updateSavedAnswerState = (
+    messageId: string,
+    isSaved: boolean,
+    messageSessionId: string | null = activeSessionId
+  ) => {
+    const updateMessages = (items: ChatMessageData[]) =>
+      items.map((item) => item.id === messageId ? { ...item, is_saved: isSaved } : item);
+    setMessages((previous) => updateMessages(previous));
+    setSessions((previous) => previous.map((item) =>
+      item.messages?.some((message) => message.id === messageId)
+        ? { ...item, messages: updateMessages(item.messages) }
+        : item
+    ));
+    setHistorySessions((previous) => previous.map((item) =>
+      item.messages?.some((message) => message.id === messageId)
+        ? { ...item, messages: updateMessages(item.messages) }
+        : item
+    ));
+    if (messageSessionId) {
+      const cached = chatService.getCachedSession(messageSessionId);
+      if (cached?.messages) {
+        chatService.setCachedSession({ ...cached, messages: updateMessages(cached.messages) });
+      }
+    }
+  };
+
+  const handleToggleSavedAnswer = async (messageId: string, isCurrentlySaved: boolean) => {
+    if (!user || !collegeId) return;
+    const result = isCurrentlySaved
+      ? await chatService.unsaveAnswer(messageId, collegeId)
+      : await chatService.saveAnswer(messageId, collegeId);
+    if (!result.success) {
+      setChatError(result.error || "Unable to update saved answer.");
+      return;
+    }
+    updateSavedAnswerState(messageId, !isCurrentlySaved);
+  };
+
+  const handleOpenSimilarConversation = async (
+    suggestion: SimilarConversationSuggestionData
+  ) => {
+    if (!user || user.role !== "STUDENT" || !collegeId) return;
+    const requestedUserId = user.id;
+    const result = await chatService.getSessionHistory(
+      suggestion.session_id,
+      collegeId,
+      true
+    );
+    if (
+      authenticatedUserIdRef.current !== requestedUserId ||
+      !result.success ||
+      !result.data ||
+      result.data.id !== suggestion.session_id ||
+      result.data.college_id !== collegeId ||
+      result.data.user_id !== user.id
+    ) {
+      setChatError(result.error || "That previous conversation is no longer available.");
+      return;
+    }
+
+    const target = { ...result.data, messages: result.data.messages || [] };
+    const updatedSessions = [
+      target,
+      ...sessions.filter((session) => session.id !== target.id),
+    ];
+    setSessions(updatedSessions);
+    persistSessions(collegeId, updatedSessions);
+    if (target.archived_at) {
+      setArchivedSessions((previous) => [
+        target,
+        ...previous.filter((session) => session.id !== target.id),
+      ]);
+      setShowingArchivedSessions(true);
+    } else {
+      setHistorySessions((previous) => [
+        target,
+        ...previous.filter((session) => session.id !== target.id),
+      ]);
+      setShowingArchivedSessions(false);
+    }
+    setActiveSessionId(target.id);
+    persistActiveSession(collegeId, target.id);
+    setMessages(target.messages);
+    setConversationSummary(target.conversation_summary || null);
+    setSummaryMessageCount(target.summary_message_count || 0);
+    similarTopicRequestRef.current += 1;
+    setSimilarTopicLookup(null);
   };
 
   const handleRegenerate = () => {
@@ -962,11 +1408,14 @@ export default function ChatPage() {
     <div className="flex h-screen overflow-hidden bg-[#0B0B0D]">
       {/* Conversation History Sidebar */}
       <ChatSidebar
-        sessions={historySessions}
+        sessions={visibleHistorySessions}
         collegeNames={Object.fromEntries(colleges.map((college) => [college.id, college.name]))}
         activeSessionId={activeSessionId}
+        showingArchivedSessions={showingArchivedSessions}
+        onToggleArchivedSessions={handleToggleArchivedSessions}
+        onOpenSavedAnswers={() => setIsSavedAnswersOpen(true)}
         onSelectSession={(id) => {
-          const selectedSession = historySessions.find((session) => session.id === id);
+          const selectedSession = visibleHistorySessions.find((session) => session.id === id);
           if (!selectedSession?.college_id) return;
           if (activeSessionRef.current === id) return;
           const selectedCollege = colleges.find((college) => college.id === selectedSession.college_id);
@@ -977,22 +1426,59 @@ export default function ChatPage() {
             localStorage.setItem("selected_college_id", selectedCollege.id);
             localStorage.setItem("selected_college_name", selectedCollege.name);
             window.dispatchEvent(new Event("selected-college-change"));
-            setSessions(historySessions.filter((session) => session.college_id === selectedCollege.id));
           }
+          const selectedCollegeSessions = historySessions.filter(
+            (session) => session.college_id === selectedCollege.id
+          );
+          const sessionsForCollege = selectedSession.archived_at
+            ? [selectedSession, ...selectedCollegeSessions.filter((session) => session.id !== id)]
+            : selectedCollegeSessions;
+          setSessions(sessionsForCollege);
           historyLoadSessionRef.current = null;
           setActiveSessionId(id);
           persistActiveSession(selectedCollege.id, id);
-          setMessages(selectedSession.messages || []);
+
+          // Fast instant message render from cache - 0ms delay!
+          const cached = chatService.getCachedSession(id);
+          const cachedMessages = cached?.messages || selectedSession.messages;
+          if (cachedMessages && cachedMessages.length > 0) {
+            setMessages(cachedMessages);
+          } else {
+            setMessages([]);
+          }
         }}
+        onPrefetchSession={(id, cId) => chatService.prefetchSession(id, cId)}
         onNewSession={handleNewSession}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
+        onRestoreSession={handleRestoreSession}
       />
 
       {/* Main Chat Interface Window */}
       <ChatWindow
+        collegeId={collegeId}
         collegeName={collegeName}
         messages={messages}
+        conversationSummary={conversationSummary}
+        canSaveAnswers={Boolean(user)}
+        onToggleSavedAnswer={handleToggleSavedAnswer}
+        similarConversationSuggestions={
+          similarTopicLookup?.sessionId === activeSessionId &&
+          similarTopicLookup.userId === user?.id
+            ? similarTopicLookup.suggestions
+            : []
+        }
+        similarConversationCheckLoading={
+          similarTopicLookup?.sessionId === activeSessionId &&
+          similarTopicLookup.userId === user?.id &&
+          similarTopicLookup.loading
+        }
+        similarConversationCheckError={
+          similarTopicLookup?.sessionId === activeSessionId &&
+          similarTopicLookup.userId === user?.id &&
+          similarTopicLookup.error
+        }
+        onOpenSimilarConversation={handleOpenSimilarConversation}
         isLoading={isLoading}
         onSendMessage={handleSendMessage}
         onRegenerateAnswer={handleRegenerate}
@@ -1013,6 +1499,17 @@ export default function ChatPage() {
         >
           {chatError}
         </div>
+      )}
+
+      {isSavedAnswersOpen && collegeId && (
+        <SavedAnswersPanel
+          collegeId={collegeId}
+          lang={lang}
+          onClose={() => setIsSavedAnswersOpen(false)}
+          onUnsave={(messageId, sessionId) =>
+            updateSavedAnswerState(messageId, false, sessionId)
+          }
+        />
       )}
 
       {/* Switch College Modal */}

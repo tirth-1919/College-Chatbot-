@@ -23,8 +23,9 @@ import {
 } from "lucide-react";
 
 export default function SuperAdminDashboardPage() {
-  const [data, setData] = useState<DashboardOverview | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const initialData = typeof window !== "undefined" ? superAdminService.getCachedDashboardOverview() : null;
+  const [data, setData] = useState<DashboardOverview | null>(initialData);
+  const [isLoading, setIsLoading] = useState(!initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const fetchDashboard = async () => {
@@ -43,6 +44,10 @@ export default function SuperAdminDashboardPage() {
 
   useEffect(() => {
     fetchDashboard();
+    const refreshTimer = window.setInterval(() => {
+      void fetchDashboard();
+    }, 30_000);
+    return () => window.clearInterval(refreshTimer);
   }, []);
 
   const handleRefresh = () => {
@@ -70,8 +75,12 @@ export default function SuperAdminDashboardPage() {
     total_queries: 0,
     total_documents: 0,
     ai_success_rate: 99.4,
-    storage_used_mb: 0,
+    storage_used_mb: null,
     monthly_jobs: 0,
+    supabase_storage_mb: null,
+    supabase_object_count: null,
+    vector_storage_mb: null,
+    vector_count: null,
   };
 
   return (
@@ -194,8 +203,8 @@ export default function SuperAdminDashboardPage() {
 
         <DashboardCard
           title="Storage Ingestion"
-          value={`${stats.storage_used_mb} MB`}
-          subtitle="Supabase & Vector store"
+          value={stats.storage_used_mb == null ? "Unavailable" : `${stats.storage_used_mb} MB`}
+          subtitle={`${stats.supabase_object_count ?? "—"} cloud files · ${stats.vector_count ?? "—"} vectors`}
           icon={<HardDrive className="h-5 w-5" />}
           iconColor="text-[#A855F7] bg-[#A855F7]/10"
           href="/super-admin/system-health"
@@ -221,7 +230,7 @@ export default function SuperAdminDashboardPage() {
                 Recent Institutional Onboardings
               </h3>
               <p className="text-[11px] text-[#A1A1AA]">
-                Latest colleges registered on AI FAQ Colleges Chatbot
+                Latest colleges registered on AI FAQ Chat Bot
               </p>
             </div>
             <Link

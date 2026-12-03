@@ -39,7 +39,7 @@ function AcceptInvitationContent() {
 
   useEffect(() => {
     async function verifyToken() {
-      setIsSignedIn(Boolean(localStorage.getItem("admin_auth_token")));
+      setIsSignedIn(Boolean(localStorage.getItem("admin_session_active")));
       if (!token) {
         setError("Missing invitation token. Please check your invitation link.");
         setLoading(false);
@@ -99,7 +99,8 @@ function AcceptInvitationContent() {
       });
 
       if (res.success && res.data) {
-        localStorage.setItem("admin_auth_token", res.data.access_token);
+        localStorage.setItem("admin_session_active", "1");
+        localStorage.removeItem("admin_auth_token");
         if (res.data.college_id) {
           localStorage.setItem("admin_college_id", res.data.college_id);
         }
@@ -143,7 +144,7 @@ function AcceptInvitationContent() {
             Accept Administrator Invitation
           </h1>
           <p className="text-xs text-[#A1A1AA] mt-1 max-w-sm mx-auto">
-            You have been granted institutional governance authority on AI FAQ Colleges Chatbot.
+            You have been granted institutional governance authority on AI FAQ Chat Bot.
           </p>
         </div>
 

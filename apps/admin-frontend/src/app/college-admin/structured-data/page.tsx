@@ -18,6 +18,8 @@ import {
   Building,
   Sparkles,
   HelpCircle,
+  CheckCircle,
+  CheckCheck,
 } from "lucide-react";
 
 const CATEGORIES = [
@@ -50,8 +52,11 @@ export default function StructuredCollegeDataPage() {
     category: "ABOUT",
     fact_key: "",
     fact_value: "",
+    verification_status: "ADMIN_VERIFIED",
   });
   const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
 
   // Delete modal
   const [deletingFact, setDeletingFact] = useState<ExtractedFact | null>(null);
@@ -112,6 +117,36 @@ export default function StructuredCollegeDataPage() {
     }
   };
 
+  const handleApproveFact = async (factId: string) => {
+    setApprovingId(factId);
+    try {
+      const res = await collegeAdminService.updateStructuredFact(factId, {
+        verification_status: "ADMIN_VERIFIED",
+      });
+      if (res.success) {
+        fetchFacts();
+      }
+    } catch (err) {
+      console.error("Failed to approve fact:", err);
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleApproveAll = async () => {
+    setIsApprovingAll(true);
+    try {
+      const res = await collegeAdminService.bulkApproveStructuredFacts();
+      if (res.success) {
+        fetchFacts();
+      }
+    } catch (err) {
+      console.error("Failed to bulk approve facts:", err);
+    } finally {
+      setIsApprovingAll(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deletingFact) return;
     setIsDeleting(true);
@@ -160,6 +195,17 @@ export default function StructuredCollegeDataPage() {
       className: "text-right",
       cell: (item) => (
         <div className="flex items-center justify-end gap-2">
+          {item.verification_status !== "ADMIN_VERIFIED" && (
+            <button
+              onClick={() => handleApproveFact(item.id)}
+              disabled={approvingId === item.id}
+              className="px-2.5 py-1 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition flex items-center gap-1 shadow-sm disabled:opacity-50"
+              title="Approve Fact as Verified"
+            >
+              <CheckCircle className={`h-3.5 w-3.5 ${approvingId === item.id ? "animate-spin" : ""}`} />
+              <span>Approve</span>
+            </button>
+          )}
           <button
             onClick={() => {
               setEditingFact(item);
@@ -167,6 +213,7 @@ export default function StructuredCollegeDataPage() {
                 category: item.category,
                 fact_key: item.fact_key,
                 fact_value: item.fact_value,
+                verification_status: item.verification_status || "ADMIN_VERIFIED",
               });
             }}
             className="p-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
@@ -209,7 +256,16 @@ export default function StructuredCollegeDataPage() {
             className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
             title="Refresh facts"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin text-[#10B981]" : ""}`} />
+          </button>
+          <button
+            onClick={handleApproveAll}
+            disabled={isApprovingAll}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#10B981] hover:bg-[#059669] text-white text-xs font-medium transition shadow-md shadow-[#10B981]/20 disabled:opacity-50"
+            title="Approve all pending facts"
+          >
+            <CheckCheck className={`h-4 w-4 ${isApprovingAll ? "animate-spin" : ""}`} />
+            <span>{isApprovingAll ? "Approving All..." : "Approve All"}</span>
           </button>
           <button
             onClick={() => setIsCreateOpen(true)}
@@ -366,6 +422,21 @@ export default function StructuredCollegeDataPage() {
                   <option value="DEPARTMENTS">Departments</option>
                   <option value="FACILITIES">Campus Facilities</option>
                   <option value="FAQS">FAQs</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[#A1A1AA] font-medium mb-1">
+                  Verification Status
+                </label>
+                <select
+                  value={editForm.verification_status}
+                  onChange={(e) => setEditForm({ ...editForm, verification_status: e.target.value })}
+                  className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] focus:outline-none focus:border-[#10B981]"
+                >
+                  <option value="ADMIN_VERIFIED">ADMIN_VERIFIED (Verified &amp; Grounded)</option>
+                  <option value="PENDING">PENDING (Pending Review)</option>
+                  <option value="REJECTED">REJECTED</option>
                 </select>
               </div>
 

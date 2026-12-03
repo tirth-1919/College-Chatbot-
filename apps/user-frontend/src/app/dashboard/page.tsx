@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { chatService, ChatSessionData } from "@/services/chat-service";
+import AdmissionDeadlineBanner from "@/components/admission-deadline-banner";
 import {
   MessageSquare,
   Building2,
@@ -20,7 +21,8 @@ import {
 export default function StudentDashboardPage() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading } = useAuth();
-  const [selectedCollegeName, setSelectedCollegeName] = useState<string>("Ahmedabad Institute of Technology");
+  const [selectedCollegeName, setSelectedCollegeName] = useState<string | null>(null);
+  const [selectedCollegeId, setSelectedCollegeId] = useState<string | null>(null);
   const [recentSessions, setRecentSessions] = useState<ChatSessionData[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
 
@@ -34,6 +36,7 @@ export default function StudentDashboardPage() {
     if (storedCollege) setSelectedCollegeName(storedCollege);
 
     const storedId = localStorage.getItem("selected_college_id");
+    setSelectedCollegeId(storedId);
     chatService
       .listSessions(storedId || undefined)
       .then((res) => {
@@ -69,8 +72,7 @@ export default function StudentDashboardPage() {
               Welcome back, {user?.full_name}!
             </h1>
             <p className="text-xs sm:text-sm text-[#A1A1AA]">
-              Your AI College Intelligence Portal. Active institution:{" "}
-              <span className="text-[#6366F1] font-semibold">{selectedCollegeName}</span>
+              {selectedCollegeName ? <>Your AI College Intelligence Portal. Active institution: <span className="text-[#6366F1] font-semibold">{selectedCollegeName}</span></> : "Select a college before starting an institution-specific chat."}
             </p>
           </div>
 
@@ -93,6 +95,8 @@ export default function StudentDashboardPage() {
         </div>
       </div>
 
+      <AdmissionDeadlineBanner collegeId={selectedCollegeId} />
+
       {/* Grid: Selected College & Action Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
         <div className="p-6 rounded-2xl border border-[#2A2A30] bg-[#111114]">
@@ -109,7 +113,7 @@ export default function StudentDashboardPage() {
           </div>
           <span className="text-xs text-[#A1A1AA] block mb-1">Active College Scope</span>
           <h3 className="text-base font-semibold text-[#F5F5F5] leading-tight mb-3">
-            {selectedCollegeName}
+            {selectedCollegeName || "No college selected"}
           </h3>
           <p className="text-[11px] text-[#A1A1AA]">
             Chat queries are strictly verified against official documents belonging to this college.
@@ -146,7 +150,7 @@ export default function StudentDashboardPage() {
           <span className="text-xs text-[#A1A1AA] block mb-1">Student Account</span>
           <h3 className="text-base font-semibold text-[#F5F5F5] mb-2">Preferences & Voice</h3>
           <p className="text-[11px] text-[#A1A1AA]">
-            Switch languages between English, Hindi, and Gujarati, and configure audio settings.
+            Switch languages between English, Hindi, Gujarati, and Hinglish, and configure audio settings.
           </p>
         </Link>
       </div>

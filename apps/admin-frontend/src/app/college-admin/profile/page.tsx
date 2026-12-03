@@ -165,33 +165,6 @@ const PROFILE_STEPS = [
 ] as const;
 
 export default function CollegeProfilePage() {
-  const [profile, setProfile] = useState<CollegeProfile | null>(null);
-  const [formData, setFormData] = useState<ProfileFormData>(INITIAL_FORM);
-  const [originalData, setOriginalData] = useState<ProfileFormData>(INITIAL_FORM);
-  const [hasDraft, setHasDraft] = useState(false);
-  const [draftTimestamp, setDraftTimestamp] = useState<string | null>(null);
-  const [activeStep, setActiveStep] = useState(0);
-
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isDraftSaving, setIsDraftSaving] = useState(false);
-  const [uploadingField, setUploadingField] = useState<string | null>(null);
-
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Modals
-  const [showPreviewModal, setShowPreviewModal] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [historyItems, setHistoryItems] = useState<ProfileHistoryItem[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
-
-  // File input refs for image upload
-  const logoInputRef = useRef<HTMLInputElement>(null);
-  const coverInputRef = useRef<HTMLInputElement>(null);
-  const faviconInputRef = useRef<HTMLInputElement>(null);
-  const approvalDocInputRef = useRef<HTMLInputElement>(null);
-
   const profileToFormData = (data: CollegeProfile): ProfileFormData => ({
     name: data.name || "",
     short_name: data.short_name || "",
@@ -250,8 +223,38 @@ export default function CollegeProfilePage() {
     secondary_brand_color: data.secondary_brand_color || "#6366F1",
   });
 
+  const cachedProfile = typeof window !== "undefined" ? collegeAdminService.getCachedProfile() : null;
+  const [profile, setProfile] = useState<CollegeProfile | null>(cachedProfile);
+  const [formData, setFormData] = useState<ProfileFormData>(() => cachedProfile ? profileToFormData(cachedProfile) : INITIAL_FORM);
+  const [originalData, setOriginalData] = useState<ProfileFormData>(() => cachedProfile ? profileToFormData(cachedProfile) : INITIAL_FORM);
+  const [hasDraft, setHasDraft] = useState(false);
+  const [draftTimestamp, setDraftTimestamp] = useState<string | null>(null);
+  const [activeStep, setActiveStep] = useState(0);
+
+  const [isLoading, setIsLoading] = useState(!cachedProfile);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDraftSaving, setIsDraftSaving] = useState(false);
+  const [uploadingField, setUploadingField] = useState<string | null>(null);
+
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Modals
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historyItems, setHistoryItems] = useState<ProfileHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  // File input refs for image upload
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  const faviconInputRef = useRef<HTMLInputElement>(null);
+  const approvalDocInputRef = useRef<HTMLInputElement>(null);
+
   const fetchProfile = async () => {
-    setIsLoading(true);
+    if (!profile) {
+      setIsLoading(true);
+    }
     try {
       const res = await collegeAdminService.getProfile();
       if (res.success && res.data) {

@@ -55,7 +55,7 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         "ChatSession", back_populates="user"
     )
     feedbacks: Mapped[List["Feedback"]] = relationship(
-        "Feedback", back_populates="user"
+        "Feedback", back_populates="user", foreign_keys="Feedback.user_id"
     )
     support_tickets: Mapped[List["SupportTicket"]] = relationship(
         "SupportTicket", back_populates="user", foreign_keys="SupportTicket.user_id"

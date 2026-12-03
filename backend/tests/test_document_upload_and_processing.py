@@ -156,7 +156,7 @@ async def test_register_uploaded_document_requires_checksum():
     from app.main import app
     from app.dependencies.auth import get_current_user
     from app.models.user import User
-    from app.api.v1.college_admin import get_authorized_college
+    from app.api.v1.college_admin import CollegeTenantContext, get_college_context
     from app.models.college import College
 
     mock_user = User(id=uuid.uuid4(), email="admin@ait.ac.in", role="COLLEGE_ADMIN")
@@ -167,8 +167,8 @@ async def test_register_uploaded_document_requires_checksum():
         status="APPROVED",
     )
 
-    app.dependency_overrides[get_current_user] = lambda: mock_user
-    app.dependency_overrides[get_authorized_college] = lambda: mock_college
+    test_context = CollegeTenantContext(mock_college, AsyncMock(), mock_user)
+    app.dependency_overrides[get_college_context] = lambda: test_context
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
@@ -245,10 +245,10 @@ async def test_dispatch_document_processing_broker_down_sets_failed():
         patch.object(process_pdf_document_task, "delay", side_effect=Exception("Broker unavailable")),
         patch("app.tasks.document_tasks._mark_document_failed", new_callable=AsyncMock) as mock_mark_failed,
     ):
-        mode = await dispatch_document_processing(document_id, college_id, background_tasks=None)
+        mode = await dispatch_document_processing(document_id, college_id)
 
         # The dispatch should attempt to mark document as FAILED
-        assert mode == "LOCAL_ASYNC"
+        assert mode == "UNAVAILABLE"
         mock_mark_failed.assert_called_once()
 
 
@@ -341,13 +341,13 @@ async def test_dispatch_broker_failure_sets_failed_synchronously():
         patch("app.tasks.document_tasks._mark_document_failed", side_effect=recording_mark_failed),
     ):
         # dispatch is async; await confirms the update completes before we return.
-        mode = await dispatch_document_processing(document_id, college_id, background_tasks=None)
+        mode = await dispatch_document_processing(document_id, college_id)
 
-    assert mode == "LOCAL_ASYNC"
+    assert mode == "UNAVAILABLE"
     assert len(calls) == 1, f"Expected _mark_document_failed called once; got {len(calls)}"
     assert calls[0][0] == document_id
     assert calls[0][1] == college_id
-    assert "Broker unavailable" in calls[0][2]
+    assert "durable task queue is unavailable" in calls[0][2]
 
 
 # Test 11b: Celery task retry — FAILED is set between retries, PROCESSING restored when retry begins
@@ -509,15 +509,15 @@ async def test_dispatch_broker_failure_from_async_context_sets_failed():
         patch("app.tasks.document_tasks._mark_document_failed", side_effect=recording_mark_failed),
     ):
         # Await dispatch from within the running loop — previously broke with RuntimeError.
-        mode = await dispatch_document_processing(document_id, college_id, background_tasks=None)
+        mode = await dispatch_document_processing(document_id, college_id)
 
-    assert mode == "LOCAL_ASYNC"
+    assert mode == "UNAVAILABLE"
     assert len(mark_failed_calls) == 1, (
         f"Expected _mark_document_failed to be called once; got {len(mark_failed_calls)}"
     )
     assert mark_failed_calls[0][0] == document_id
     assert mark_failed_calls[0][1] == college_id
-    assert "Broker unavailable" in mark_failed_calls[0][2]
+    assert "durable task queue is unavailable" in mark_failed_calls[0][2]
 
 
 # Test 11: reprocess_document — missing storage object → 200 with download_url: null, no exception
@@ -528,7 +528,7 @@ async def test_reprocess_document_missing_storage_returns_null_url():
     from app.main import app
     from app.dependencies.auth import get_current_user
     from app.models.user import User
-    from app.api.v1.college_admin import get_authorized_college
+    from app.api.v1.college_admin import CollegeTenantContext, get_college_context
     from app.models.college import College
     from app.models.document import Document
     from app.repositories.college_admin_repository import CollegeAdminRepository
@@ -560,8 +560,9 @@ async def test_reprocess_document_missing_storage_returns_null_url():
         updated_at=datetime.now(timezone.utc),
     )
 
-    app.dependency_overrides[get_current_user] = lambda: mock_user
-    app.dependency_overrides[get_authorized_college] = lambda: mock_college
+    mock_session = AsyncMock()
+    test_context = CollegeTenantContext(mock_college, mock_session, mock_user)
+    app.dependency_overrides[get_college_context] = lambda: test_context
 
     with (
         patch.object(CollegeAdminRepository, "get_document", new_callable=AsyncMock, return_value=mock_doc),
@@ -571,18 +572,7 @@ async def test_reprocess_document_missing_storage_returns_null_url():
             "get_signed_url",
             side_effect=FileNotFoundError("Storage object not found"),
         ),
-        patch("app.database.session.get_db", new_callable=AsyncMock),
-        patch("sqlalchemy.ext.asyncio.AsyncSession.commit", new_callable=AsyncMock),
     ):
-        # Patch the session commit on the router's session dependency
-        async def mock_get_db():
-            mock_session = AsyncMock()
-            mock_session.commit = AsyncMock()
-            yield mock_session
-
-        from app.database.session import get_db
-        app.dependency_overrides[get_db] = mock_get_db
-
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
                 f"/api/v1/college-admin/documents/{doc_id}/reprocess",

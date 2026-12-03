@@ -231,6 +231,13 @@ class DocumentProcessingService:
             from app.services.knowledge_service import knowledge_service
 
             async with tenant_session(college_id=college_id) as session:
+                doc_record = await session.get(Document, document_id)
+                if doc_record:
+                    doc_record.processing_status = "INDEXING"
+                    doc_record.updated_at = datetime.now(timezone.utc)
+                    await session.commit()
+
+            async with tenant_session(college_id=college_id) as session:
                 indexing_result = await knowledge_service.process_document_pages(
                     college_id=college_id,
                     document_id=document_id,
@@ -245,6 +252,7 @@ class DocumentProcessingService:
                     doc_record.processing_status = "PENDING_REVIEW"
                     doc_record.failure_reason = None
                     doc_record.updated_at = datetime.now(timezone.utc)
+                    await session.commit()
 
             logger.info(
                 "Document %s successfully processed. Total pages: %s (OCR applied: %s)",

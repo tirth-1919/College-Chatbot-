@@ -40,7 +40,7 @@ class Document(Base, UUIDPrimaryKeyMixin):
     checksum_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     processing_status: Mapped[str] = mapped_column(
         PG_ENUM(
-            "PROCESSING", "PENDING_REVIEW", "COMPLETED", "FAILED", "UPLOADED",
+            "PROCESSING", "INDEXING", "PENDING_REVIEW", "COMPLETED", "FAILED", "UPLOADED",
             "VALIDATING", "QUEUED", "OCR_PROCESSING", "EXTRACTED", "REPROCESSING", "DELETED",
             name="document_status", create_type=False
         ),

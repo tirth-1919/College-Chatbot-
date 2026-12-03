@@ -7,7 +7,7 @@ import importlib
 import uuid
 from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID, ENUM as PG_ENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, UUIDPrimaryKeyMixin, utc_now
@@ -126,4 +126,66 @@ class KnowledgeReview(Base, UUIDPrimaryKeyMixin):
     # Relationships
     chunk: Mapped["KnowledgeChunk"] = relationship("KnowledgeChunk", back_populates="reviews")
     reviewer: Mapped[Optional["User"]] = relationship("User", back_populates="reviews_performed")
+
+
+class UnansweredQuestionReview(Base, UUIDPrimaryKeyMixin):
+    """Tenant-scoped durable review state for a question that lacked evidence."""
+
+    __tablename__ = "unanswered_question_reviews"
+    __table_args__ = (
+        UniqueConstraint("college_id", "question_key", name="uq_unanswered_question_tenant_key"),
+    )
+
+    college_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    question_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="OPEN", nullable=False, index=True)
+    answer_chunk_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("knowledge_chunks.id", ondelete="SET NULL"), nullable=True)
+    reviewed_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class UnansweredQuestionReviewHistory(Base, UUIDPrimaryKeyMixin):
+    """Append-only audit history for unanswered question review transitions."""
+
+    __tablename__ = "unanswered_question_review_history"
+
+    college_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("colleges.id", ondelete="CASCADE"), nullable=False, index=True)
+    review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("unanswered_question_reviews.id", ondelete="CASCADE"), nullable=False, index=True)
+    changed_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    previous_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    new_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    details: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class UnansweredQuestionOccurrence(Base, UUIDPrimaryKeyMixin):
+    """Audit each user message that received no verified college answer."""
+
+    __tablename__ = "unanswered_question_occurrences"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_unanswered_occurrence_message"),
+    )
+
+    college_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("colleges.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("chat_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("chat_messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    question_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 

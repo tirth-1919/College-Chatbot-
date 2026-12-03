@@ -58,6 +58,7 @@ export function ChatHeader({
             <option value="en" className="bg-[#111114]">English</option>
             <option value="hi" className="bg-[#111114]">हिन्दी (Hindi)</option>
             <option value="gu" className="bg-[#111114]">ગુજરાતી (Gujarati)</option>
+            <option value="hinglish" className="bg-[#111114]">Hinglish</option>
           </select>
         </div>
 

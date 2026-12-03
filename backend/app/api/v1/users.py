@@ -58,7 +58,7 @@ async def update_user_preferences(
 
     if req.preferred_language:
         lang = req.preferred_language.lower().strip()
-        if lang in ("en", "hi", "gu"):
+        if lang in ("en", "hi", "gu", "hinglish"):
             user.preferred_language = lang
 
     prefs = dict(user.preferences or {})

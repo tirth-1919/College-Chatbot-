@@ -1,6 +1,7 @@
 # Run Backend and Frontend Applications Locally in PowerShell
 param (
-    [string]$Target = "all" # backend | user | admin | all
+    [string]$Target = "all", # backend | user | admin | all
+    [switch]$NoDocker
 )
 
 $RootDir = "$PSScriptRoot\.."
@@ -26,6 +27,10 @@ switch ($Target) {
         Write-Host " AI FAQ COLLEGE CHAT BOT - UNIFIED RUNNER" -ForegroundColor Cyan
         Write-Host "==========================================================" -ForegroundColor Cyan
         Set-Location -Path $RootDir
-        node scripts/start-dev.js --open
+        if ($NoDocker) {
+            node scripts/start-dev.js --open
+        } else {
+            node scripts/start-dev-with-redis.js --open
+        }
     }
 }

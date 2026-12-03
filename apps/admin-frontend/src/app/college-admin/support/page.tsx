@@ -2,7 +2,12 @@
 
 import React, { useEffect, useState } from "react";
 import { collegeAdminService } from "@/services/college-admin-service";
-import { CollegeSupportTicket, CollegeSupportTicketReply, CollegeFeedback } from "@/types/college-admin";
+import {
+  CollegeSupportTicket,
+  CollegeSupportTicketReply,
+  CollegeFeedback,
+  FeedbackReviewStatus,
+} from "@/types/college-admin";
 import { DataTable, Column } from "@/components/DataTable";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
@@ -25,8 +30,13 @@ export default function CollegeSupportAndFeedbackPage() {
   const [activeTab, setActiveTab] = useState<"TICKETS" | "FEEDBACK">("TICKETS");
   const [tickets, setTickets] = useState<CollegeSupportTicket[]>([]);
   const [feedbacks, setFeedbacks] = useState<CollegeFeedback[]>([]);
+  const [feedbackReviewQueue, setFeedbackReviewQueue] = useState<CollegeFeedback[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [feedbackReviewStatusFilter, setFeedbackReviewStatusFilter] =
+    useState<FeedbackReviewStatus>("OPEN");
+  const [feedbackActionError, setFeedbackActionError] = useState("");
+  const [updatingFeedbackId, setUpdatingFeedbackId] = useState<string | null>(null);
 
   // Threaded conversation modal state
   const [selectedTicket, setSelectedTicket] = useState<CollegeSupportTicket | null>(null);
@@ -41,13 +51,15 @@ export default function CollegeSupportAndFeedbackPage() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [ticketsRes, feedbackRes] = await Promise.all([
+      const [ticketsRes, feedbackRes, reviewRes] = await Promise.all([
         collegeAdminService.getSupportTickets(statusFilter === "ALL" ? undefined : statusFilter),
         collegeAdminService.getFeedback(),
+        collegeAdminService.getFeedbackReviewQueue(feedbackReviewStatusFilter),
       ]);
 
       if (ticketsRes.success && ticketsRes.data) setTickets(ticketsRes.data);
       if (feedbackRes.success && feedbackRes.data) setFeedbacks(feedbackRes.data);
+      if (reviewRes.success && reviewRes.data) setFeedbackReviewQueue(reviewRes.data);
     } catch (err) {
       console.error("Failed to load support inquiries:", err);
     } finally {
@@ -57,7 +69,33 @@ export default function CollegeSupportAndFeedbackPage() {
 
   useEffect(() => {
     fetchData();
-  }, [statusFilter]);
+  }, [statusFilter, feedbackReviewStatusFilter]);
+
+  const handleFeedbackStatusChange = async (
+    feedback: CollegeFeedback,
+    reviewStatus: FeedbackReviewStatus
+  ) => {
+    setUpdatingFeedbackId(feedback.id);
+    setFeedbackActionError("");
+    try {
+      const response = await collegeAdminService.updateFeedbackReview(feedback.id, reviewStatus);
+      if (!response.success) {
+        setFeedbackActionError(response.message || "Could not update feedback review status.");
+        return;
+      }
+      const reviewRes = await collegeAdminService.getFeedbackReviewQueue(feedbackReviewStatusFilter);
+      if (!reviewRes.success || !reviewRes.data) {
+        setFeedbackActionError(reviewRes.message || "Status changed, but the queue could not be refreshed.");
+        return;
+      }
+      setFeedbackReviewQueue(reviewRes.data);
+    } catch (err) {
+      console.error("Failed to update feedback review status:", err);
+      setFeedbackActionError("Could not update feedback review status. Please retry.");
+    } finally {
+      setUpdatingFeedbackId(null);
+    }
+  };
 
   const openTicketModal = async (ticket: CollegeSupportTicket) => {
     setSelectedTicket(ticket);
@@ -206,6 +244,65 @@ export default function CollegeSupportAndFeedbackPage() {
     },
   ];
 
+  const feedbackReviewColumns: Column<CollegeFeedback>[] = [
+    {
+      header: "Question & Answer",
+      cell: (item) => (
+        <details className="max-w-md">
+          <summary className="cursor-pointer text-[#10B981]">View conversation</summary>
+          <div className="mt-2 space-y-2 whitespace-normal">
+            <div>
+              <span className="text-[10px] uppercase text-[#71717A]">Student question</span>
+              <p className="text-xs text-[#D4D4D8]">{item.question || "Question unavailable."}</p>
+            </div>
+            <div>
+              <span className="text-[10px] uppercase text-[#71717A]">Assistant answer</span>
+              <p className="text-xs text-[#D4D4D8]">{item.answer || "Answer unavailable."}</p>
+            </div>
+          </div>
+        </details>
+      ),
+    },
+    {
+      header: "Feedback",
+      cell: (item) => (
+        <div className="max-w-xs">
+          <span className="text-[10px] font-mono text-[#F59E0B]">{item.category || "ACCURACY"}</span>
+          <p className="whitespace-normal text-xs text-[#D4D4D8]">
+            {item.comments || "No comment left."}
+          </p>
+        </div>
+      ),
+    },
+    {
+      header: "Status",
+      cell: (item) => (
+        <select
+          value={item.review_status || "OPEN"}
+          disabled={updatingFeedbackId === item.id}
+          onChange={(event) =>
+            handleFeedbackStatusChange(item, event.target.value as FeedbackReviewStatus)
+          }
+          aria-label={`Review status for feedback ${item.id}`}
+          className="rounded border border-[#2A2A30] bg-[#1F1F23] px-2 py-1 text-xs text-[#F5F5F5]"
+        >
+          <option value="OPEN">Open</option>
+          <option value="IN_PROGRESS">In progress</option>
+          <option value="RESOLVED">Resolved</option>
+          <option value="DISMISSED">Dismissed</option>
+        </select>
+      ),
+    },
+    {
+      header: "Submitted",
+      cell: (item) => (
+        <span className="text-[11px] text-[#71717A]">
+          {new Date(item.created_at).toLocaleDateString()}
+        </span>
+      ),
+    },
+  ];
+
   const feedbackColumns: Column<CollegeFeedback>[] = [
     {
       header: "Rating",
@@ -295,7 +392,7 @@ export default function CollegeSupportAndFeedbackPage() {
           }`}
         >
           <Star className="h-3.5 w-3.5" />
-          <span>Student Rating Feedback ({feedbacks.length})</span>
+          <span>Negative Feedback Queue ({feedbackReviewQueue.length})</span>
         </button>
       </div>
 
@@ -307,12 +404,50 @@ export default function CollegeSupportAndFeedbackPage() {
           emptyMessage="No escalated support inquiries found."
         />
       ) : (
-        <DataTable
-          data={feedbacks}
-          columns={feedbackColumns}
-          searchPlaceholder="Search feedback comments..."
-          emptyMessage="No student feedback recorded yet."
-        />
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-[#A1A1AA]">
+              Review negative answer ratings for this college, including the source question and answer.
+            </p>
+            <select
+              value={feedbackReviewStatusFilter}
+              onChange={(event) =>
+                setFeedbackReviewStatusFilter(event.target.value as FeedbackReviewStatus)
+              }
+              aria-label="Filter feedback review status"
+              className="rounded-lg border border-[#2A2A30] bg-[#111114] px-3 py-2 text-xs text-[#F5F5F5]"
+            >
+              <option value="OPEN">Open</option>
+              <option value="IN_PROGRESS">In progress</option>
+              <option value="RESOLVED">Resolved</option>
+              <option value="DISMISSED">Dismissed</option>
+            </select>
+          </div>
+          {feedbackActionError && (
+            <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {feedbackActionError}
+            </p>
+          )}
+          <DataTable
+            data={feedbackReviewQueue}
+            columns={feedbackReviewColumns}
+            searchPlaceholder="Search negative feedback..."
+            emptyMessage={`No ${feedbackReviewStatusFilter.toLowerCase().replace("_", " ")} feedback to review.`}
+          />
+          <details className="rounded-xl border border-[#2A2A30] bg-[#111114] p-4">
+            <summary className="cursor-pointer text-xs font-medium text-[#A1A1AA]">
+              All answer ratings ({feedbacks.length})
+            </summary>
+            <div className="mt-4">
+              <DataTable
+                data={feedbacks}
+                columns={feedbackColumns}
+                searchPlaceholder="Search feedback comments..."
+                emptyMessage="No student feedback recorded yet."
+              />
+            </div>
+          </details>
+        </div>
       )}
 
       {/* Threaded Conversation & Resolution Modal */}

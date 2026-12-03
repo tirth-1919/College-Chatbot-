@@ -5,12 +5,24 @@ import {
   persistAuthSession,
 } from "@/lib/auth-session";
 
-function getApiBase(): string {
+export function getApiBase(): string {
   const envUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
   if (typeof window !== "undefined" && window.location.hostname === "127.0.0.1") {
     return envUrl.replace("localhost", "127.0.0.1");
   }
   return envUrl;
+}
+
+export function resolveApiAssetUrl(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = getApiBase();
+  if (value.startsWith("/api/v1/")) return `${base}${value.slice("/api/v1".length)}`;
+  try {
+    return new URL(value, base).toString();
+  } catch {
+    return value;
+  }
 }
 
 let refreshInFlight: Promise<boolean> | null = null;
@@ -20,16 +32,14 @@ function isAuthEndpoint(endpoint: string): boolean {
   return path === "/auth/login" || path === "/auth/register" || path === "/auth/refresh";
 }
 
-async function refreshAccessToken(expectedAccessToken: string): Promise<boolean> {
-  if (typeof window === "undefined") return false;
-  if (localStorage.getItem("auth_token") !== expectedAccessToken) return false;
-  if (localStorage.getItem(AUTH_SESSION_INVALID_KEY)) return false;
+function readCsrfToken(): string {
+  const cookie = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("csrf_token="))?.slice("csrf_token=".length);
+  return cookie || "";
+}
 
-  const refreshToken = localStorage.getItem("refresh_token");
-  if (!refreshToken) {
-    markAuthSessionInvalid();
-    return false;
-  }
+async function refreshAccessToken(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  if (localStorage.getItem(AUTH_SESSION_INVALID_KEY)) return false;
 
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
@@ -39,8 +49,9 @@ async function refreshAccessToken(expectedAccessToken: string): Promise<boolean>
           headers: {
             "Content-Type": "application/json",
             "X-Request-ID": createRequestId(),
+            "X-CSRF-Token": readCsrfToken(),
           },
-          body: JSON.stringify({ refresh_token: refreshToken }),
+          credentials: "include",
         });
         const envelope = await response.json().catch(() => null);
         const tokens = envelope?.data as AuthSessionTokens | undefined;
@@ -48,25 +59,8 @@ async function refreshAccessToken(expectedAccessToken: string): Promise<boolean>
         if (
           response.ok &&
           envelope?.success === true &&
-          typeof tokens?.access_token === "string" &&
-          tokens.access_token.length > 0 &&
-          typeof tokens.refresh_token === "string" &&
-          tokens.refresh_token.length > 0
+          typeof tokens?.user_id === "string"
         ) {
-          if (localStorage.getItem("auth_token") !== expectedAccessToken) return false;
-          const cachedProfile = localStorage.getItem("user_profile");
-          if (cachedProfile && tokens.user_id) {
-            try {
-              const profile = JSON.parse(cachedProfile);
-              if (profile.id && profile.id !== tokens.user_id) {
-                markAuthSessionInvalid();
-                return false;
-              }
-            } catch {
-              markAuthSessionInvalid();
-              return false;
-            }
-          }
           persistAuthSession(tokens);
           return true;
         }
@@ -108,18 +102,15 @@ export async function apiRequest<T>(
   status?: number;
   requestId?: string;
 }> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("auth_token") : null;
   const collegeId = typeof window !== "undefined" ? localStorage.getItem("selected_college_id") : null;
   const publicAuthEndpoint = isAuthEndpoint(endpoint);
 
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
-  if (token && !publicAuthEndpoint) {
-    headers.set("Authorization", `Bearer ${token}`);
-  } else if (publicAuthEndpoint) {
-    headers.delete("Authorization");
-  }
+  headers.delete("Authorization");
+  const csrf = typeof document !== "undefined" ? readCsrfToken() : "";
+  if (csrf && !["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase())) headers.set("X-CSRF-Token", csrf);
   if (collegeId && !headers.has("X-College-ID")) {
     headers.set("X-College-ID", collegeId);
   }
@@ -143,16 +134,13 @@ export async function apiRequest<T>(
     const requestOptions: RequestInit = {
       ...options,
       headers,
+      credentials: "include",
     };
     let res = await fetch(`${getApiBase()}${endpoint}`, requestOptions);
-    if (res.status === 401 && token && !publicAuthEndpoint) {
-      const refreshed = await refreshAccessToken(token);
+    if (res.status === 401 && !publicAuthEndpoint && localStorage.getItem("auth_session_active")) {
+      const refreshed = await refreshAccessToken();
       if (refreshed) {
-        const updatedToken = localStorage.getItem("auth_token");
-        if (updatedToken) {
-          headers.set("Authorization", `Bearer ${updatedToken}`);
-          res = await fetch(`${getApiBase()}${endpoint}`, requestOptions);
-        }
+        res = await fetch(`${getApiBase()}${endpoint}`, requestOptions);
       }
     }
 
