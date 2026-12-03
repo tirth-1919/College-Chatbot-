@@ -185,21 +185,21 @@ class AcceptInvitationRequest(BaseModel):
 class CollegeOnboardingProgressResponse(BaseModel):
     """Multi-step onboarding progression state."""
 
-    id: uuid.UUID
+    id: Optional[uuid.UUID] = None
     college_id: uuid.UUID
     college_name: Optional[str] = None
     college_slug: Optional[str] = None
-    current_step: int  # 1 to 6
-    is_approved: bool
-    admin_assigned: bool
-    profile_completed: bool
-    website_configured: bool
-    documents_uploaded: bool
-    knowledge_ready: bool
-    is_completed: bool
-    step_data: Dict[str, Any] = {}
+    current_step: int = 1  # 1 to 6
+    is_approved: bool = False
+    admin_assigned: bool = False
+    profile_completed: bool = False
+    website_configured: bool = False
+    documents_uploaded: bool = False
+    knowledge_ready: bool = False
+    is_completed: bool = False
+    step_data: Dict[str, Any] = Field(default_factory=dict)
     completed_at: Optional[datetime] = None
-    updated_at: datetime
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

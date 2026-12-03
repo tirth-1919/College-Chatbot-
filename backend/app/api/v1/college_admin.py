@@ -29,7 +29,10 @@ from app.models.knowledge import (
 from app.repositories.college_admin_repository import CollegeAdminRepository
 from app.repositories.college_repository import CollegeRepository
 from app.repositories.membership_repository import MembershipRepository
-from app.repositories.registration_repository import RegistrationRepository
+from app.repositories.registration_repository import (
+    OnboardingProgressNotProvisionedError,
+    RegistrationRepository,
+)
 from app.dependencies.auth import get_current_user, require_role
 from app.services.url_validator import (
     validate_url_security,
@@ -2514,11 +2517,21 @@ async def get_onboarding_progress(
     """Retrieves current onboarding wizard progression and milestone states."""
     college = ctx.college
     reg_repo = RegistrationRepository(ctx.session)
-    prog = await reg_repo.get_or_create_onboarding_progress(college.id)
+    prog = await reg_repo.get_onboarding_progress(college.id)
 
-    res_data = CollegeOnboardingProgressResponse.model_validate(prog)
-    res_data.college_name = college.name
-    res_data.college_slug = college.slug
+    if prog:
+        res_data = CollegeOnboardingProgressResponse.model_validate(prog)
+        res_data.college_name = college.name
+        res_data.college_slug = college.slug
+    else:
+        res_data = CollegeOnboardingProgressResponse(
+            college_id=college.id,
+            college_name=college.name,
+            college_slug=college.slug,
+            current_step=1,
+            is_approved=college.status == "APPROVED",
+            admin_assigned=False,
+        )
 
     return APIResponse(
         success=True,
@@ -2539,15 +2552,21 @@ async def update_onboarding_progress(
     """Saves completion state for profile, website, or document onboarding steps."""
     college = ctx.college
     reg_repo = RegistrationRepository(ctx.session)
-    prog = await reg_repo.update_onboarding_progress(
-        college_id=college.id,
-        current_step=req.current_step,
-        profile_completed=req.profile_completed,
-        website_configured=req.website_configured,
-        documents_uploaded=req.documents_uploaded,
-        knowledge_ready=req.knowledge_ready,
-        step_data=req.step_data,
-    )
+    try:
+        prog = await reg_repo.update_onboarding_progress(
+            college_id=college.id,
+            current_step=req.current_step,
+            profile_completed=req.profile_completed,
+            website_configured=req.website_configured,
+            documents_uploaded=req.documents_uploaded,
+            knowledge_ready=req.knowledge_ready,
+            step_data=req.step_data,
+        )
+    except OnboardingProgressNotProvisionedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Onboarding progress has not been provisioned for this college.",
+        ) from exc
 
     res_data = CollegeOnboardingProgressResponse.model_validate(prog)
     res_data.college_name = college.name
@@ -2572,10 +2591,16 @@ async def complete_onboarding_wizard(
     college = ctx.college
     current_user = ctx.user
     reg_repo = RegistrationRepository(ctx.session)
-    prog = await reg_repo.complete_onboarding(
-        college_id=college.id,
-        admin_email=current_user.email,
-    )
+    try:
+        prog = await reg_repo.complete_onboarding(
+            college_id=college.id,
+            admin_email=current_user.email,
+        )
+    except OnboardingProgressNotProvisionedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Onboarding progress has not been provisioned for this college.",
+        ) from exc
 
     res_data = CollegeOnboardingProgressResponse.model_validate(prog)
     res_data.college_name = college.name

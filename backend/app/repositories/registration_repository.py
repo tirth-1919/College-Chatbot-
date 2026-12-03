@@ -27,6 +27,10 @@ from app.services.notification_service import NotificationService
 from app.core.logging import logger
 
 
+class OnboardingProgressNotProvisionedError(RuntimeError):
+    """Raised when an onboarding write is requested before authorized provisioning."""
+
+
 class RegistrationRepository:
     """Handles persistence, workflow state machines, and transactional approvals."""
 
@@ -336,6 +340,11 @@ class RegistrationRepository:
         if reg.status == "APPROVED" and reg.college_id:
             existing_college = await self.session.get(College, reg.college_id)
             if existing_college:
+                await self.provision_onboarding_progress(
+                    existing_college.id,
+                    is_approved=True,
+                    admin_assigned=False,
+                )
                 return reg, existing_college
 
         prev_status = reg.status
@@ -389,17 +398,10 @@ class RegistrationRepository:
                 role_in_college="ADMIN",
             )
 
-        onboarding = CollegeOnboardingProgress(
-            id=uuid.uuid4(),
-            college_id=college.id,
-            current_step=1,
+        await self.provision_onboarding_progress(
+            college.id,
             is_approved=True,
             admin_assigned=False,
-            profile_completed=False,
-            website_configured=False,
-            documents_uploaded=False,
-            knowledge_ready=False,
-            is_completed=False,
             step_data={
                 "college_name": reg.college_name,
                 "domain": reg.official_domain,
@@ -407,10 +409,7 @@ class RegistrationRepository:
                 "state": reg.state,
                 "website_url": reg.website_url,
             },
-            created_at=now,
-            updated_at=now,
         )
-        self.session.add(onboarding)
 
         audit_log = AuditLog(
             id=uuid.uuid4(),
@@ -616,35 +615,57 @@ class RegistrationRepository:
     # 5. Onboarding Progress Tracking
     # --------------------------------------------------------------------------
 
-    async def get_or_create_onboarding_progress(
+    async def get_onboarding_progress(
         self, college_id: uuid.UUID
-    ) -> CollegeOnboardingProgress:
-        """Resolves or initializes onboarding tracking state for an institution."""
+    ) -> Optional[CollegeOnboardingProgress]:
+        """Reads onboarding tracking state without creating or changing rows."""
         stmt = select(CollegeOnboardingProgress).where(
             CollegeOnboardingProgress.college_id == college_id
         )
         res = await self.session.execute(stmt)
-        progress = res.scalar_one_or_none()
+        return res.scalar_one_or_none()
 
-        if not progress:
-            progress = CollegeOnboardingProgress(
-                id=uuid.uuid4(),
-                college_id=college_id,
-                current_step=1,
-                is_approved=True,
-                admin_assigned=True,
-                profile_completed=False,
-                website_configured=False,
-                documents_uploaded=False,
-                knowledge_ready=False,
-                is_completed=False,
-                step_data={},
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+    async def provision_onboarding_progress(
+        self,
+        college_id: uuid.UUID,
+        *,
+        is_approved: bool,
+        admin_assigned: bool,
+        step_data: Optional[Dict[str, Any]] = None,
+    ) -> CollegeOnboardingProgress:
+        """Creates onboarding state from an authorized tenant creation or approval flow."""
+        progress = await self.get_onboarding_progress(college_id)
+        if progress:
+            return progress
+
+        now = datetime.now(timezone.utc)
+        progress = CollegeOnboardingProgress(
+            id=uuid.uuid4(),
+            college_id=college_id,
+            current_step=1,
+            is_approved=is_approved,
+            admin_assigned=admin_assigned,
+            profile_completed=False,
+            website_configured=False,
+            documents_uploaded=False,
+            knowledge_ready=False,
+            is_completed=False,
+            step_data=step_data or {},
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(progress)
+        await self.session.flush()
+        return progress
+
+    async def _require_onboarding_progress(
+        self, college_id: uuid.UUID
+    ) -> CollegeOnboardingProgress:
+        progress = await self.get_onboarding_progress(college_id)
+        if progress is None:
+            raise OnboardingProgressNotProvisionedError(
+                "Onboarding progress has not been provisioned for this college."
             )
-            self.session.add(progress)
-            await self.session.flush()
-
         return progress
 
     async def update_onboarding_progress(
@@ -658,7 +679,7 @@ class RegistrationRepository:
         step_data: Optional[Dict[str, Any]] = None,
     ) -> CollegeOnboardingProgress:
         """Updates progress milestones and custom step data."""
-        progress = await self.get_or_create_onboarding_progress(college_id)
+        progress = await self._require_onboarding_progress(college_id)
 
         if current_step is not None:
             progress.current_step = current_step
@@ -683,7 +704,7 @@ class RegistrationRepository:
         self, college_id: uuid.UUID, admin_email: Optional[str] = None
     ) -> CollegeOnboardingProgress:
         """Marks institutional onboarding as completed."""
-        progress = await self.get_or_create_onboarding_progress(college_id)
+        progress = await self._require_onboarding_progress(college_id)
         progress.is_completed = True
         progress.current_step = 6
         progress.completed_at = datetime.utcnow()

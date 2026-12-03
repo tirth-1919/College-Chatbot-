@@ -590,7 +590,7 @@ export const collegeAdminService = {
   async getOnboardingProgress() {
     try {
       const res = await adminApiRequest<{
-        id: string;
+        id: string | null;
         college_id: string;
         college_name: string;
         college_slug: string;
@@ -603,6 +603,7 @@ export const collegeAdminService = {
         knowledge_ready: boolean;
         is_completed: boolean;
         step_data: Record<string, any>;
+        updated_at: string | null;
       }>("/college-admin/onboarding");
       if (res.success && res.data) {
         return res;

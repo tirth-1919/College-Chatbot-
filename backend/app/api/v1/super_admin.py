@@ -541,6 +541,11 @@ async def approve_college_registration(
         legacy_col = await super_repo.approve_college(registration_id)
         if not legacy_col:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Registration not found.")
+        await reg_repo.provision_onboarding_progress(
+            legacy_col.id,
+            is_approved=True,
+            admin_assigned=True,
+        )
         return APIResponse(
             success=True,
             message=f"College '{legacy_col.name}' has been successfully approved",

@@ -285,6 +285,16 @@ async def create_college(
     )
 
     created_college = await college_repo.create(college)
+    if initial_status == "APPROVED":
+        await RegistrationRepository(session).provision_onboarding_progress(
+            college.id,
+            is_approved=True,
+            admin_assigned=False,
+            step_data={
+                "college_name": college.name,
+                "domain": college.official_domain,
+            },
+        )
     return APIResponse(
         success=True,
         message="College tenant registered successfully",
