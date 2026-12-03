@@ -7,6 +7,7 @@ import sys
 import uuid
 from typing import Optional, Tuple
 
+import asyncpg
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -48,6 +49,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.disable(logging.CRITICAL)
     async_engine = None
     previous_echo = None
+    diagnostic_unavailable = False
     try:
         from app.database.connection import async_engine as application_engine
 
@@ -55,14 +57,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         previous_echo = async_engine.sync_engine.echo
         async_engine.sync_engine.echo = False
         valid, tenant_id = asyncio.run(verify_rls_context(args.college_id))
-    except (RuntimeError, SQLAlchemyError, SystemExit):
+    except (
+        RuntimeError,
+        SQLAlchemyError,
+        asyncpg.PostgresError,
+        OSError,
+        TimeoutError,
+        SystemExit,
+    ):
         valid, tenant_id = False, None
+        diagnostic_unavailable = True
     finally:
         if async_engine is not None and previous_echo is not None:
             async_engine.sync_engine.echo = previous_echo
         logging.disable(previous_logging_disable)
 
     print(f"{'VALID' if valid else 'INVALID'} tenant_id={tenant_id or 'null'}")
+    if diagnostic_unavailable:
+        return 2
     return 0 if valid else 1
 
 

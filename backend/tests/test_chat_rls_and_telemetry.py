@@ -359,6 +359,65 @@ async def test_chat_session_creation_returns_only_after_commit(fail_commit):
 
 
 @pytest.mark.asyncio
+async def test_anonymous_session_creation_sets_tenant_and_visitor_context_before_insert():
+    college_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
+    request = MagicMock()
+    request.headers.get.return_value = str(college_id)
+    req = CreateSessionRequest(college_id=college_id)
+    session = AsyncMock()
+    events = []
+    persisted_sessions = []
+
+    async def record_tenant_context(*args, **kwargs):
+        events.append("tenant_context")
+
+    async def record_visitor_context(*args, **kwargs):
+        events.append("visitor_context")
+
+    async def persist_chat_session(chat_session):
+        events.append("insert")
+        persisted_sessions.append(chat_session)
+        now = datetime.now(timezone.utc)
+        chat_session.created_at = now
+        chat_session.updated_at = now
+        return chat_session
+
+    with (
+        patch(
+            "app.api.v1.chat.TenantService.get_active_college",
+            new=AsyncMock(return_value=SimpleNamespace(id=college_id)),
+        ),
+        patch(
+            "app.api.v1.chat.set_rls_context",
+            new=AsyncMock(side_effect=record_tenant_context),
+        ) as set_tenant_context,
+        patch(
+            "app.api.v1.chat.set_chat_visitor_token",
+            new=AsyncMock(side_effect=record_visitor_context),
+        ) as set_visitor_context,
+        patch(
+            "app.api.v1.chat.ChatRepository.create_session",
+            new=AsyncMock(side_effect=persist_chat_session),
+        ),
+    ):
+        response = await create_chat_session(req, request, None, session)
+
+    created = persisted_sessions[0]
+    assert events == ["tenant_context", "visitor_context", "insert"]
+    assert set_tenant_context.await_args.kwargs == {
+        "college_id": college_id,
+        "user_id": None,
+        "is_super_admin": False,
+    }
+    visitor_token = set_visitor_context.await_args.args[1]
+    assert visitor_token == response.data.visitor_token
+    assert created.user_id is None
+    assert created.visitor_token_hash == hashlib.sha256(
+        visitor_token.encode("utf-8")
+    ).hexdigest()
+
+
+@pytest.mark.asyncio
 async def test_chat_history_rejects_a_session_from_another_tenant():
     ait_id = uuid.uuid4()
     rcti_session = make_chat_session(college_id=uuid.uuid4(), user_id=None)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import asyncpg
 from sqlalchemy import text
 
 from app.api.v1 import college_admin, colleges
@@ -242,3 +243,24 @@ def test_diagnostic_outputs_only_status_and_resolved_tenant(
 
     assert capsys.readouterr().out == expected_output
     assert exit_code == expected_exit_code
+
+
+def test_diagnostic_sanitizes_database_connection_failures(capsys):
+    from app import rls_context_diagnostic
+
+    with patch.object(
+        rls_context_diagnostic,
+        "verify_rls_context",
+        new=AsyncMock(
+            side_effect=asyncpg.exceptions.InvalidPasswordError(
+                "authentication failure"
+            )
+        ),
+        create=True,
+    ):
+        exit_code = rls_context_diagnostic.main(
+            ["--college-id", str(AIT_COLLEGE_ID)]
+        )
+
+    assert capsys.readouterr().out == "INVALID tenant_id=null\n"
+    assert exit_code == 2
