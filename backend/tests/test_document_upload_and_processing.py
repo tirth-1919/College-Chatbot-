@@ -665,6 +665,7 @@ async def test_reprocess_document_missing_storage_returns_null_url():
     from app.dependencies.auth import get_current_user
     from app.models.user import User
     from app.api.v1.college_admin import CollegeTenantContext, get_college_context
+    from app.core.config import settings
     from app.models.college import College
     from app.models.document import Document
     from app.repositories.college_admin_repository import CollegeAdminRepository
@@ -701,6 +702,7 @@ async def test_reprocess_document_missing_storage_returns_null_url():
     app.dependency_overrides[get_college_context] = lambda: test_context
 
     with (
+        patch.object(settings, "CELERY_WORKERS_ENABLED", True),
         patch.object(CollegeAdminRepository, "get_document", new_callable=AsyncMock, return_value=mock_doc),
         patch("app.api.v1.college_admin.dispatch_document_processing", return_value="CELERY"),
         patch.object(
