@@ -15,6 +15,7 @@ import {
 import { collegeService } from "@/services/college-service";
 import { College } from "@/types/college";
 import { AUTH_SESSION_INVALID_KEY } from "@/lib/auth-session";
+import { getUnmatchedCollegeReply } from "@/lib/college-chat-guidance";
 import { useAuth } from "@/hooks/use-auth";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
@@ -869,7 +870,7 @@ export default function ChatPage() {
         id: generateUUID(),
         session_id: "pending",
         sender_role: "assistant",
-        message_text: "Which college information do you want? Please specify the name of your college (such as **Ahmedabad Institute of Technology** or **RC Technical Institute**), and I'll be glad to help.",
+        message_text: getUnmatchedCollegeReply(trimmed),
         is_verified: false,
         answer_source_type: "AI_GUIDANCE",
         source_citations: [],

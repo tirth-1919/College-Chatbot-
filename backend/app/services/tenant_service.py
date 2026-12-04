@@ -5,7 +5,6 @@ users operate strictly within their permitted institution.
 """
 
 import uuid
-from typing import Optional
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.college import College
@@ -45,16 +44,17 @@ class TenantService:
         target_college_id: uuid.UUID,
         *,
         require_membership: bool = False,
+        allow_public_student_access: bool = False,
     ) -> College:
         """Validates that a user has authorization to access the target college tenant.
 
         Rules:
         - SUPER_ADMIN: Can access any college tenant platform-wide.
         - COLLEGE_ADMIN: Can only access their assigned college.
-        - STUDENT: Assigned students are restricted to their memberships;
-          unassigned students can query public information from active colleges.
+        - STUDENT: Assigned students are restricted to their memberships by
+          default; public chat may explicitly allow access to any active college.
         - Callers that set ``require_membership`` require a membership for every
-          non-super-admin user, including student chat operations.
+          non-super-admin user.
         """
         college = await self.get_active_college(target_college_id)
 
@@ -82,15 +82,16 @@ class TenantService:
                 )
             return college
 
-        memberships = await self.membership_repo.list_by_user_id(user.id)
-        if memberships and not any(
-            membership.college_id == target_college_id
-            for membership in memberships
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cross-tenant access denied: You are not a member of this college.",
-            )
+        if user.role == "STUDENT" and not allow_public_student_access:
+            memberships = await self.membership_repo.list_by_user_id(user.id)
+            if memberships and not any(
+                membership.college_id == target_college_id
+                for membership in memberships
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cross-tenant access denied: You are not a member of this college.",
+                )
 
         return college
 

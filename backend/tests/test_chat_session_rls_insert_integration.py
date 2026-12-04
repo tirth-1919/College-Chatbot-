@@ -317,7 +317,7 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
             assert f"resolved_tenant_id={AIT_ID}" in caplog.text
             assert f"resolved_user_id={student.id}" in caplog.text
             assert "authenticated_role=STUDENT" in caplog.text
-            assert "membership_status=VERIFIED" in caplog.text
+            assert "membership_status=UNVERIFIED" in caplog.text
             assert "db_connection_continuity=SAME" in caplog.text
             assert "db_transaction_continuity=SAME" in caplog.text
             assert "db_backend_pid=" in caplog.text
@@ -359,7 +359,8 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
                     "X-College-ID": str(RCTI_ID),
                 },
             )
-            assert other_tenant_history.status_code == 403
+            assert other_tenant_history.status_code == 200
+            assert other_tenant_history.json()["data"] == []
     finally:
         event.remove(
             async_engine.sync_engine,
@@ -381,7 +382,7 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
 
 
 @pytest.mark.asyncio
-async def test_student_without_ait_membership_is_denied_before_session_insert(
+async def test_unassigned_student_can_chat_in_multiple_public_colleges(
     quiet_sql_logging,
 ):
     assert verify_safety_guard().get("status") == "SAFE"
@@ -411,6 +412,8 @@ async def test_student_without_ait_membership_is_denied_before_session_insert(
         role="STUDENT",
         additional_claims={"email": email},
     )
+    csrf_token = "isolated-csrf-" + uuid.uuid4().hex
+    created_session_ids = []
     try:
         async with AsyncSessionFactory() as check_session:
             assert not await MembershipRepository(
@@ -421,21 +424,41 @@ async def test_student_without_ait_membership_is_denied_before_session_insert(
         async with httpx.AsyncClient(
             transport=transport,
             base_url="http://127.0.0.1:8000",
+            cookies={"access_token": token, "csrf_token": csrf_token},
         ) as client:
-            response = await client.post(
-                "/api/v1/chat/sessions",
-                headers={
+            for college_id in (AIT_ID, RCTI_ID):
+                headers = {
                     "Authorization": f"Bearer {token}",
-                    "X-College-ID": str(AIT_ID),
-                },
-                json={
-                    "college_id": str(AIT_ID),
-                    "session_title": "Must be rejected",
-                    "language": "en",
-                },
-            )
-        assert response.status_code == 403
-        assert "not a member" in response.json()["detail"].lower()
+                    "X-College-ID": str(college_id),
+                    "Origin": settings.BACKEND_CORS_ORIGINS[0],
+                    "X-CSRF-Token": csrf_token,
+                }
+                response = await client.post(
+                    "/api/v1/chat/sessions",
+                    headers=headers,
+                    json={
+                        "college_id": str(college_id),
+                        "session_title": f"Public chat in {college_id}",
+                        "language": "en",
+                    },
+                )
+                assert response.status_code == 201
+                created_chat = response.json()["data"]
+                created_session_ids.append(uuid.UUID(created_chat["id"]))
+                assert created_chat["user_id"] == str(user_id)
+                assert created_chat["college_id"] == str(college_id)
+
+                history = await client.get(
+                    "/api/v1/chat/sessions",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "X-College-ID": str(college_id),
+                    },
+                )
+                assert history.status_code == 200
+                assert created_chat["id"] in {
+                    item["id"] for item in history.json()["data"]
+                }
     finally:
         async with AsyncSessionFactory() as cleanup_session:
             super_admin = await UserRepository(
@@ -452,6 +475,12 @@ async def test_student_without_ait_membership_is_denied_before_session_insert(
                 user_id=super_admin.id,
                 is_super_admin=True,
             )
+            if created_session_ids:
+                await cleanup_session.execute(
+                    delete(ChatSession).where(
+                        ChatSession.id.in_(created_session_ids)
+                    )
+                )
             await cleanup_session.execute(delete(User).where(User.id == user_id))
             await cleanup_session.commit()
 

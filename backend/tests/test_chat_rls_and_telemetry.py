@@ -497,16 +497,16 @@ async def test_authenticated_session_creation_uses_user_and_validated_tenant_con
     )
     set_visitor.assert_awaited_once_with(session, None)
     validate_access.assert_awaited_once_with(
-        user, college_id, require_membership=True
+        user, college_id, allow_public_student_access=True
     )
     assert create_session.await_args.kwargs == {
         "actor_role": "STUDENT",
-        "membership_verified": True,
+        "membership_verified": False,
     }
 
 
 @pytest.mark.asyncio
-async def test_student_without_membership_is_denied_before_chat_insert():
+async def test_unassigned_student_can_create_public_chat_session():
     college_id = uuid.uuid4()
     user = make_user(uuid.uuid4())
     user.college_id = None
@@ -514,30 +514,39 @@ async def test_student_without_membership_is_denied_before_chat_insert():
     request.headers.get.return_value = str(college_id)
     req = CreateSessionRequest(college_id=college_id)
     session = AsyncMock()
+    persisted = []
+
+    async def persist_chat_session(chat_session, **kwargs):
+        now = datetime.now(timezone.utc)
+        chat_session.created_at = now
+        chat_session.updated_at = now
+        persisted.append(chat_session)
+        return chat_session
 
     with (
         patch(
             "app.api.v1.chat.TenantService.validate_user_access_to_college",
-            new=AsyncMock(
-                side_effect=HTTPException(
-                    status_code=403,
-                    detail="Cross-tenant access denied: You are not a member of this college.",
-                )
-            ),
+            new=AsyncMock(return_value=SimpleNamespace(id=college_id)),
         ) as validate_access,
+        patch("app.api.v1.chat.set_rls_context", new_callable=AsyncMock),
+        patch("app.api.v1.chat.set_chat_visitor_token", new_callable=AsyncMock),
         patch(
             "app.api.v1.chat.ChatRepository.create_session",
-            new_callable=AsyncMock,
+            new=AsyncMock(side_effect=persist_chat_session),
         ) as create_session,
     ):
-        with pytest.raises(HTTPException) as exc_info:
-            await create_chat_session(req, request, user, session)
+        response = await create_chat_session(req, request, user, session)
 
-    assert exc_info.value.status_code == 403
+    assert response.data.user_id == user.id
+    assert response.data.college_id == college_id
+    assert persisted[0].user_id == user.id
     validate_access.assert_awaited_once_with(
-        user, college_id, require_membership=True
+        user, college_id, allow_public_student_access=True
     )
-    create_session.assert_not_awaited()
+    assert create_session.await_args.kwargs == {
+        "actor_role": "STUDENT",
+        "membership_verified": False,
+    }
 
 
 @pytest.mark.asyncio

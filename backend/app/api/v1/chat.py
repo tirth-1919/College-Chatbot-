@@ -168,9 +168,11 @@ async def _set_chat_context(
     tenant_service = TenantService(session)
     if current_user:
         college = await tenant_service.validate_user_access_to_college(
-            current_user, college_id, require_membership=True
+            current_user,
+            college_id,
+            allow_public_student_access=current_user.role == "STUDENT",
         )
-        membership_verified = current_user.role != "SUPER_ADMIN"
+        membership_verified = current_user.role == "COLLEGE_ADMIN"
     else:
         college = await tenant_service.get_active_college(college_id)
         membership_verified = False

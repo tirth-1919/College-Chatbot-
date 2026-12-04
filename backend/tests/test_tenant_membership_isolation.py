@@ -103,3 +103,66 @@ async def test_chat_access_accepts_student_with_verified_membership():
     service.membership_repo.user_belongs_to_college.assert_awaited_once_with(
         student.id, college_id
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_other_membership", [False, True])
+async def test_public_chat_allows_students_to_access_active_colleges(
+    has_other_membership,
+):
+    college_id = uuid.uuid4()
+    student = User(
+        id=uuid.uuid4(),
+        email="public-chat-student@example.invalid",
+        hashed_password="unused",
+        full_name="Public Chat Student",
+        role="STUDENT",
+    )
+    college = SimpleNamespace(id=college_id, is_active=True, status="APPROVED")
+    service = TenantService(AsyncMock())
+    service.get_active_college = AsyncMock(return_value=college)
+    service.membership_repo.list_by_user_id = AsyncMock(
+        return_value=(
+            [SimpleNamespace(college_id=uuid.uuid4())]
+            if has_other_membership
+            else []
+        )
+    )
+
+    result = await service.validate_user_access_to_college(
+        student,
+        college_id,
+        allow_public_student_access=True,
+    )
+
+    assert result is college
+    service.membership_repo.list_by_user_id.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_student_access_does_not_bypass_college_admin_membership():
+    college_id = uuid.uuid4()
+    admin = User(
+        id=uuid.uuid4(),
+        email="college-admin@example.invalid",
+        hashed_password="unused",
+        full_name="College Admin",
+        role="COLLEGE_ADMIN",
+    )
+    college = SimpleNamespace(id=college_id, is_active=True, status="APPROVED")
+    service = TenantService(AsyncMock())
+    service.get_active_college = AsyncMock(return_value=college)
+    service.membership_repo.get_membership = AsyncMock(return_value=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.validate_user_access_to_college(
+            admin,
+            college_id,
+            allow_public_student_access=True,
+        )
+
+    assert exc_info.value.status_code == 403
+    service.membership_repo.get_membership.assert_awaited_once_with(
+        college_id=college_id,
+        user_id=admin.id,
+    )
