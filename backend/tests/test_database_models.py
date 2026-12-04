@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from app.core.config import settings
 from app.database.base import Base
 from app.services.embedding_service import EmbeddingService
 from app.services.knowledge_service import KnowledgeService
@@ -227,8 +228,11 @@ async def test_reindex_replaces_untagged_legacy_embedding_before_review():
 
 
 @pytest.mark.asyncio
-async def test_embedding_service_failures_are_not_silently_fallback_persisted():
+async def test_embedding_service_failures_are_not_silently_fallback_persisted(
+    monkeypatch,
+):
     """Embedding errors must surface as a hard failure instead of silently storing synthetic vectors."""
+    monkeypatch.setattr(settings, "AI_PROVIDER_CALLS_ENABLED", True)
     svc = EmbeddingService()
     svc.is_placeholder_key = False
     svc.api_key = "valid-key"
