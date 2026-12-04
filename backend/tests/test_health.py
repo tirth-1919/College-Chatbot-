@@ -113,8 +113,9 @@ async def test_readiness_worker_false_when_no_workers_respond():
 
 
 @pytest.mark.asyncio
-async def test_readiness_worker_true_when_worker_responds():
+async def test_readiness_worker_true_when_worker_responds(monkeypatch):
     """Celery ping returns a non-empty dict → worker: true in readiness response."""
+    monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", True)
     mock_celery = MagicMock()
     # ping() returning a dict with at least one entry means a worker replied.
     mock_celery.control.ping.return_value = {"celery@worker1": {"ok": "pong"}}
