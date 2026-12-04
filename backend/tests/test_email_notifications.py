@@ -236,6 +236,7 @@ def test_development_allows_localhost_http_frontend_url():
         {
             "ENVIRONMENT": "development",
             "ADMIN_FRONTEND_URL": "http://localhost:3001/",
+            "AI_PROVIDER_CALLS_ENABLED": True,
         }
     )
     assert config.ADMIN_FRONTEND_URL == "http://localhost:3001"
