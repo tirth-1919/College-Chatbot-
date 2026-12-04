@@ -38,6 +38,7 @@ celery_app = Celery(
         "app.tasks.conversation_summary_tasks",
         "app.tasks.answer_quality_tasks",
         "app.tasks.knowledge_gap_report_tasks",
+        "app.tasks.knowledge_tasks",
         "app.tasks.website_reindex_tasks",
         "app.tasks.monthly_health_report_tasks",
         "app.tasks.faq_draft_tasks",

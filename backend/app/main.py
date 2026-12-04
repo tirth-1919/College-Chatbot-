@@ -6,7 +6,7 @@ tenant middleware, API routers, Sentry monitoring, and OpenAPI documentation.
 
 from contextlib import asynccontextmanager
 import hmac
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.api.v1.router import api_v1_router
@@ -120,6 +120,12 @@ async def root():
         "readiness_check": f"{settings.API_V1_PREFIX}/health/ready",
         "version": "1.0.0",
     }
+
+
+@app.head("/", tags=["Root"], include_in_schema=False)
+async def root_head():
+    """Support bodyless HEAD requests to the root resource."""
+    return Response(status_code=status.HTTP_200_OK)
 
 
 # Global Exception Handler (Never exposes internal stack traces or secrets)

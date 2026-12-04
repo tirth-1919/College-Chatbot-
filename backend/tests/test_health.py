@@ -21,6 +21,15 @@ async def test_root_endpoint():
 
 
 @pytest.mark.asyncio
+async def test_root_head_endpoint_returns_empty_success_response():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.head("/")
+
+    assert response.status_code == 200
+    assert response.content == b""
+
+
+@pytest.mark.asyncio
 async def test_health_endpoint():
     """Verify that the health check endpoint returns JSON with database status."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

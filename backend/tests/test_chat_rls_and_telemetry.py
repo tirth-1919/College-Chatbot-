@@ -49,6 +49,7 @@ from app.api.v1.chat import (
     list_chat_sessions,
     send_chat_message,
 )
+from app.core.config import settings
 from app.database import session as db_session_module
 from app.models.ai import AIProviderEvent
 from app.repositories.chat_repository import ChatRepository
@@ -831,7 +832,8 @@ async def test_no_reliable_information_response_is_persisted():
 
 
 @pytest.mark.asyncio
-async def test_tenth_assistant_message_queues_conversation_summary():
+async def test_tenth_assistant_message_queues_conversation_summary(monkeypatch):
+    monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", True)
     college_id = uuid.uuid4()
     session_id = uuid.uuid4()
     chat_session = make_chat_session(college_id=college_id, user_id=None)

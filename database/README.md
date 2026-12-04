@@ -137,6 +137,11 @@ psql "postgresql://postgres:[YOUR-PASSWORD]@db.[YOUR-PROJECT-REF].supabase.co:54
 \i database/seed/development_seed.sql
 ```
 
+Apply subsequent numbered migrations in order as well. In particular,
+`043_resolve_pgcrypto_extension_schema.sql` is required on existing Supabase
+deployments: it lets signed RLS context validation find `pgcrypto.hmac` whether
+the extension is installed in `public` or Supabase's usual `extensions` schema.
+
 ---
 
 ## 6. Supabase Cloud Configuration Guide

@@ -11,6 +11,7 @@ from sqlalchemy import delete, event, text
 from sqlalchemy.exc import DBAPIError
 
 from app.database.connection import async_engine
+from app.core.config import settings
 from app.main import app
 from app.models.chat import ChatSession
 from app.models.user import User
@@ -259,9 +260,11 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
         role=student.role,
         additional_claims={"email": student.email},
     )
+    csrf_token = "isolated-csrf-" + uuid.uuid4().hex
     headers = {
-        "Authorization": f"Bearer {token}",
         "X-College-ID": str(AIT_ID),
+        "Origin": settings.BACKEND_CORS_ORIGINS[0],
+        "X-CSRF-Token": csrf_token,
     }
     connection_locations = {}
     created_session_id = None
@@ -293,6 +296,7 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
         async with httpx.AsyncClient(
             transport=transport,
             base_url="http://127.0.0.1:8000",
+            cookies={"access_token": token, "csrf_token": csrf_token},
         ) as client:
             response = await client.post(
                 "/api/v1/chat/sessions",
@@ -316,6 +320,9 @@ async def test_ait_student_creates_session_and_history_stays_user_and_tenant_sco
             assert "membership_status=VERIFIED" in caplog.text
             assert "db_connection_continuity=SAME" in caplog.text
             assert "db_transaction_continuity=SAME" in caplog.text
+            assert "db_backend_pid=" in caplog.text
+            assert token not in caplog.text
+            assert csrf_token not in caplog.text
 
             student_history = await client.get(
                 "/api/v1/chat/sessions",
