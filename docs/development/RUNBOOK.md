@@ -13,9 +13,10 @@ Step-by-step instructions for running the backend and frontend applications loca
 ---
 
 ## 2. Environment Configuration
-1. Use the repository's isolated local test stack for database-backed development and tests. The test harness requires the root `.env.test.local` and validates a loopback-only `127.0.0.1:54322/postgres` target before tests run.
+1. Use the repository's isolated local test stack for database-backed development and tests. PostgreSQL and Redis stay on an internal Docker network; dedicated relays publish only `127.0.0.1:54322` and `127.0.0.1:63799`. The test harness requires the root `.env.test.local` and validates a loopback-only `127.0.0.1:54322/postgres` target before tests run.
 2. Do not use production Supabase credentials for development or tests. Never copy production secrets into a local `.env` file. For local API work, configure only disposable local credentials and local service endpoints; keep provider credentials server-side and unset unless explicitly testing provider integration.
 3. Backend pytest sets `ENVIRONMENT=test`, removes inherited hosted database settings, and fails closed if the isolated test safety guard or signed RLS context configuration is invalid.
+4. Install backend development and test dependencies with `python -m pip install -r backend/requirements-dev.txt`. The production backend image installs only `backend/requirements.txt`, which contains runtime dependencies.
 
 ---
 

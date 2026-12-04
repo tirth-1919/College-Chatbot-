@@ -64,6 +64,8 @@ def setup_logging():
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # httpx2 request logs include full URLs, which may contain sensitive query values.
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
 
     logger = logging.getLogger("college_chatbot")
     logger.info("Structured logging initialized at %s level (Sensitive Data Masking active)", logging.getLevelName(log_level))

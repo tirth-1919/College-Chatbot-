@@ -19,6 +19,7 @@ from starlette.requests import Request
 from app.api.v1.auth import accept_administrator_invitation
 from app.core.config import settings
 from app.main import app
+from app.middleware.rate_limit import close_rate_limit_redis
 from app.models.user import User
 from app.repositories.registration_repository import RegistrationRepository
 from app.schemas.registration import AcceptInvitationRequest
@@ -113,6 +114,7 @@ async def test_invitation_lifecycle_end_to_end_isolated_db():
     admin_engine = create_async_engine(ASYNC_ADMIN_URL, pool_pre_ping=True)
     created_invite_ids = []
     created_emails = []
+    test_client_ip = f"127.0.0.{uuid.uuid4().int % 200 + 20}"
 
     try:
         async with admin_engine.begin() as conn:
@@ -166,7 +168,6 @@ async def test_invitation_lifecycle_end_to_end_isolated_db():
                     },
                 )
 
-        test_client_ip = f"127.0.0.{uuid.uuid4().int % 200 + 20}"
         transport = httpx.ASGITransport(
             app=app,
             raise_app_exceptions=False,
@@ -215,6 +216,7 @@ async def test_invitation_lifecycle_end_to_end_isolated_db():
             r_login = await c_login.post(
                 "/api/v1/auth/login",
                 json={"email": email_valid, "password": "StrongTestPassword!123"},
+                headers={"Origin": settings.BACKEND_CORS_ORIGINS[0]},
             )
             assert r_login.status_code == 200, r_login.text
             r_me = await c_login.get("/api/v1/auth/me")
@@ -234,6 +236,7 @@ async def test_invitation_lifecycle_end_to_end_isolated_db():
                 assert r_err.status_code == 400, r_err.text
                 assert "invalid, expired, or already used" in r_err.json()["detail"].lower()
     finally:
+        await close_rate_limit_redis(app)
         redis_client = Redis.from_url(settings.CELERY_BROKER_URL, decode_responses=True)
         try:
             for ip in (test_client_ip,):

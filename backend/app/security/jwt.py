@@ -6,7 +6,8 @@ Handles short-lived Access Tokens and long-lived Refresh Tokens.
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from jose import JWTError, jwt
+import jwt as pyjwt
+from jwt.exceptions import InvalidTokenError
 from app.core.config import settings
 
 
@@ -36,19 +37,19 @@ def create_access_token(
     if additional_claims:
         to_encode.update(additional_claims)
 
-    encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    encoded_jwt = pyjwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     return encoded_jwt
 
 
 def decode_token(token: str) -> Optional[Dict[str, Any]]:
     """Decodes and validates a JWT token using the application secret key."""
     try:
-        payload = jwt.decode(
+        payload = pyjwt.decode(
             token,
             settings.JWT_SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
         )
         return payload
-    except JWTError:
+    except InvalidTokenError:
         return None
 

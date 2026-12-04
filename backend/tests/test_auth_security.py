@@ -3,11 +3,13 @@
 import time
 import uuid
 import pytest
+import jwt as pyjwt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from fastapi import HTTPException
 from app.security.password import hash_password, verify_password
 from app.security.jwt import create_access_token, decode_token
+from app.core.config import settings
 from app.middleware.rate_limit import InMemoryRateLimiter, rate_limit
 from app.middleware.rate_limit import get_client_ip
 from datetime import timedelta
@@ -53,6 +55,39 @@ def test_jwt_generation_and_claims():
     assert payload["email"] == "dean@campus.edu"
     assert "exp" in payload
     assert "iat" in payload
+
+
+def test_jwt_decodes_token_issued_by_python_jose(monkeypatch):
+    legacy_key = "phase13-python-jose-legacy-test-key-000000000000000000000000000000000000"
+    legacy_token = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiJsZWdhY3ktdGVzdC11c2VyIiwicm9sZSI6IkNPTExFR0VfQURNSU4iLCJjb2xsZWdlX2lkIjoibGVnYWN5LXRlc3QtY29sbGVnZSIsInRva2VuX3R5cGUiOiJhY2Nlc3MiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwianRpIjoibGVnYWN5LXRlc3QtanRpIiwiZW1haWwiOiJsZWdhY3lAZXhhbXBsZS5pbnZhbGlkIn0."
+        "STNA1LHOJray8zrr-QLz1P1Rl2oQpNHXLi8KyuUNYE8"
+    )
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", legacy_key)
+    monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
+
+    payload = decode_token(legacy_token)
+
+    assert payload is not None
+    assert payload["sub"] == "legacy-test-user"
+    assert payload["role"] == "COLLEGE_ADMIN"
+    assert payload["college_id"] == "legacy-test-college"
+    assert payload["token_type"] == "access"
+    assert payload["jti"] == "legacy-test-jti"
+
+
+def test_jwt_rejects_algorithm_outside_configured_allowlist(monkeypatch):
+    test_key = "phase13-pyjwt-unsupported-algorithm-test-key-000000000000000000000000000000000000"
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", test_key)
+    monkeypatch.setattr(settings, "JWT_ALGORITHM", "HS256")
+    token = pyjwt.encode(
+        {"sub": "test-user", "exp": int(time.time()) + 60},
+        test_key,
+        algorithm="HS512",
+    )
+
+    assert decode_token(token) is None
 
 
 def test_jwt_expiration_handling():

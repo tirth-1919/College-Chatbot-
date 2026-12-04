@@ -26,7 +26,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install System Dependencies
         run: |
@@ -36,7 +38,7 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt bandit pip-audit
+          python -m pip install -r backend/requirements-dev.txt bandit pip-audit
 
       - name: Start Isolated PostgreSQL and Redis
         run: |
@@ -61,6 +63,25 @@ jobs:
             fi
             sleep 2
           done
+          python - <<'PY'
+          import socket
+          import time
+
+          def wait_for_host_port(port: int, service: str) -> None:
+              for attempt in range(30):
+                  try:
+                      with socket.create_connection(("127.0.0.1", port), timeout=1):
+                          return
+                  except OSError:
+                      if attempt == 29:
+                          raise SystemExit(
+                              f"The isolated test {service} port 127.0.0.1:{port} did not become reachable."
+                          )
+                      time.sleep(2)
+
+          wait_for_host_port(54322, "PostgreSQL")
+          wait_for_host_port(63799, "Redis")
+          PY
 
       - name: Create Isolated Test Configuration
         run: |
@@ -141,8 +162,15 @@ jobs:
       - name: Run Bandit
         run: bandit -r backend/app -ll -ii
 
-      - name: Audit Python Dependencies
-        run: pip-audit -r backend/requirements.txt
+      - name: Audit Python Dependency Sets
+        run: |
+          runtime_status=0
+          pip-audit -r backend/requirements.txt || runtime_status=$?
+          development_status=0
+          pip-audit -r backend/requirements-dev.txt || development_status=$?
+          if [ "$runtime_status" -ne 0 ] || [ "$development_status" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Compile Python Sources
         run: python -m compileall -q backend

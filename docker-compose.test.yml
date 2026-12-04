@@ -7,8 +7,6 @@ services:
     container_name: college_chatbot_test_db
     networks:
       - test-isolated
-    ports:
-      - "127.0.0.1:54322:5432"
     environment:
       POSTGRES_DB: postgres
       POSTGRES_USER: postgres
@@ -18,15 +16,43 @@ services:
       - ./database/init_test:/docker-entrypoint-initdb.d:ro
     restart: "no"
 
+  test-postgres-relay:
+    image: python:3.12-alpine
+    container_name: college_chatbot_test_loopback_relay
+    command: ["python", "-u", "/tcp_port_relay.py", "5432", "supabase-test-db", "5432"]
+    depends_on:
+      - supabase-test-db
+    networks:
+      - test-isolated
+      - test-host-access
+    ports:
+      - "127.0.0.1:54322:5432"
+    volumes:
+      - ./tests/ci/tcp_port_relay.py:/tcp_port_relay.py:ro
+    restart: "no"
+
   test-redis:
     image: redis:7-alpine
     container_name: college_chatbot_test_redis
     networks:
       - test-isolated
+    volumes:
+      - college_chatbot_test_redisdata:/data
+    restart: "no"
+
+  test-redis-relay:
+    image: python:3.12-alpine
+    container_name: college_chatbot_test_redis_relay
+    command: ["python", "-u", "/tcp_port_relay.py", "6379", "test-redis", "6379"]
+    depends_on:
+      - test-redis
+    networks:
+      - test-isolated
+      - test-host-access
     ports:
       - "127.0.0.1:63799:6379"
     volumes:
-      - college_chatbot_test_redisdata:/data
+      - ./tests/ci/tcp_port_relay.py:/tcp_port_relay.py:ro
     restart: "no"
 
 volumes:
@@ -39,3 +65,6 @@ networks:
   test-isolated:
     name: college_chatbot_test_internal
     internal: true
+  test-host-access:
+    name: college_chatbot_test_hostaccess
+    driver: bridge

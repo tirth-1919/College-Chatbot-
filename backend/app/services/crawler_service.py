@@ -16,8 +16,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
-import xml.etree.ElementTree as ET
 
+from defusedxml import ElementTree as SafeET
 import httpx
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -499,7 +499,7 @@ class WebsiteCrawlerService:
 
         urls = []
         try:
-            root = ET.fromstring(resp.content)
+            root = SafeET.fromstring(resp.content)
             # Handle XML namespaces
             ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 

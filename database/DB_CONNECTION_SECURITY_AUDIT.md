@@ -122,7 +122,7 @@ The application utilizes two distinct patterns for obtaining an `AsyncSession`:
 
 ## 3. Authentication Flow
 
-The application implements a **custom JSON Web Token (JWT)** authentication architecture using `python-jose` and direct bcrypt password salting (12 rounds). **Supabase Auth (`auth.users`) is not used.** All user identities reside in the `public.users` table.
+The application implements a **custom JSON Web Token (JWT)** authentication architecture using PyJWT with its cryptography extra and direct bcrypt password salting (12 rounds). **Supabase Auth (`auth.users`) is not used.** All user identities reside in the `public.users` table.
 
 ```mermaid
 sequenceDiagram
