@@ -86,3 +86,56 @@ VALUES (
     TRUE
 ) ON CONFLICT (email) DO UPDATE SET hashed_password = EXCLUDED.hashed_password;
 
+-- Integration-test identities referenced by tests/config.py
+INSERT INTO users (id, email, hashed_password, full_name, role, is_verified, is_active)
+VALUES
+    (
+        'dddddddd-dddd-dddd-dddd-dddddddddddd',
+        'campusai-test-superadmin@example.com',
+        '$2b$12$d7i8vi1dSvqOXDHOWv4AGOhehnvGxjrUVuRCLFkph.ysyLDV1FtmG',
+        'Isolated Test Super Admin',
+        'SUPER_ADMIN',
+        TRUE,
+        TRUE
+    ),
+    (
+        'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+        'campusai-test-college-admin@example.com',
+        '$2b$12$d7i8vi1dSvqOXDHOWv4AGOhehnvGxjrUVuRCLFkph.ysyLDV1FtmG',
+        'Isolated Test College Admin',
+        'COLLEGE_ADMIN',
+        TRUE,
+        TRUE
+    ),
+    (
+        'ffffffff-ffff-ffff-ffff-ffffffffffff',
+        'campusai-test-student@example.com',
+        '$2b$12$d7i8vi1dSvqOXDHOWv4AGOhehnvGxjrUVuRCLFkph.ysyLDV1FtmG',
+        'Isolated Test Student',
+        'STUDENT',
+        TRUE,
+        TRUE
+    )
+ON CONFLICT (email) DO UPDATE
+SET hashed_password = EXCLUDED.hashed_password,
+    full_name = EXCLUDED.full_name,
+    role = EXCLUDED.role,
+    is_verified = EXCLUDED.is_verified,
+    is_active = EXCLUDED.is_active;
+
+INSERT INTO college_memberships (college_id, user_id, role_in_college, is_primary)
+SELECT '11111111-1111-1111-1111-111111111111'::uuid,
+       account.id,
+       'ADMIN'::membership_role,
+       TRUE
+FROM users AS account
+WHERE account.email = 'campusai-test-college-admin@example.com'
+UNION ALL
+SELECT '11111111-1111-1111-1111-111111111111'::uuid,
+       account.id,
+       'VIEWER'::membership_role,
+       FALSE
+FROM users AS account
+WHERE account.email = 'campusai-test-student@example.com'
+ON CONFLICT (college_id, user_id) DO NOTHING;
+
