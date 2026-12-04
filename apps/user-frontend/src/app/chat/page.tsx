@@ -347,11 +347,23 @@ export default function ChatPage() {
 
   // Fetch registered colleges directory on mount
   useEffect(() => {
-    collegeService.getColleges(true).then((res) => {
+    let cancelled = false;
+    collegeService.getColleges().then((res) => {
+      if (cancelled) return;
       if (res.success && res.data) {
         setColleges(res.data);
+      } else {
+        setChatError(withRequestId(
+          res.error || "Unable to load the approved college directory.",
+          res.requestId
+        ));
+      }
+    }).catch((error) => {
+      if (!cancelled) {
+        setChatError(error instanceof Error ? error.message : "Unable to load the approved college directory.");
       }
     });
+    return () => { cancelled = true; };
   }, []);
 
   // Chat content is always fetched from the server. Anonymous session IDs are
@@ -368,6 +380,13 @@ export default function ChatPage() {
         try {
           const results = await Promise.all(colleges.map((college) => chatService.listSessions(college.id)));
           if (!cancelled) {
+            const failed = results.find((result) => !result.success);
+            if (failed) {
+              setChatError(withRequestId(
+                failed.error || "Unable to load chat history from the server.",
+                failed.requestId
+              ));
+            }
             const all = results.flatMap((result) => result.success ? (result.data || []) : []);
             const unique = new Map(all.map((session) => [session.id, session]));
             setHistorySessions(Array.from(unique.values()).sort((a, b) =>
@@ -405,10 +424,13 @@ export default function ChatPage() {
           (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "")
         ));
         const failed = results.find(({ result }) =>
-          !result.success && result.status !== 403 && result.status !== 404
+          !result.success && result.status !== 404
         );
         if (failed) {
-          setChatError(failed.result.error || "Unable to load anonymous chat history from the server.");
+          setChatError(withRequestId(
+            failed.result.error || "Unable to load anonymous chat history from the server.",
+            failed.result.requestId
+          ));
         }
       }
     };

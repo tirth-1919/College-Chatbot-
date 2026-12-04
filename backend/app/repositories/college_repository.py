@@ -4,7 +4,7 @@ Provides encapsulated data access logic for College tenants.
 """
 
 import uuid
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.college import College
@@ -70,11 +70,14 @@ class CollegeRepository:
         only_approved: bool = True,
         limit: int = 50,
         offset: int = 0,
+        college_ids: Optional[Sequence[uuid.UUID]] = None,
     ) -> List[College]:
         """Lists colleges with optional approval filtering."""
         query = select(College).order_by(College.name.asc()).limit(limit).offset(offset)
         if only_approved:
             query = query.where(College.status == "APPROVED", College.is_active.is_(True))
+        if college_ids is not None:
+            query = query.where(College.id.in_(college_ids))
         result = await self.session.execute(query)
         return list(result.scalars().all())
 

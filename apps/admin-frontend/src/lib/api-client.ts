@@ -71,6 +71,15 @@ export interface AdminApiRequestOptions extends RequestInit {
   forceFresh?: boolean;
 }
 
+export interface AdminApiResult<T> {
+  success: boolean;
+  message?: string;
+  data?: T;
+  error?: string;
+  status?: number;
+  requestId?: string;
+}
+
 interface CacheEntry<T> {
   data: { success: boolean; message?: string; data?: T; error?: string };
   timestamp: number;
@@ -124,7 +133,7 @@ export async function prefetchAdminApi<T>(endpoint: string, options: AdminApiReq
 export async function adminApiRequest<T>(
   endpoint: string,
   options: AdminApiRequestOptions = {}
-): Promise<{ success: boolean; message?: string; data?: T; error?: string }> {
+): Promise<AdminApiResult<T>> {
   const method = (options.method || "GET").toUpperCase();
   const isGet = method === "GET";
   const cacheKey = getAdminCacheKey(endpoint);
@@ -182,7 +191,7 @@ export async function adminApiRequest<T>(
 async function rawAdminApiRequest<T>(
   endpoint: string,
   options: AdminApiRequestOptions = {}
-): Promise<{ success: boolean; message?: string; data?: T; error?: string }> {
+): Promise<AdminApiResult<T>> {
   const token = typeof window !== "undefined" ? localStorage.getItem("admin_session_active") : null;
   const collegeId = typeof window !== "undefined" ? localStorage.getItem("admin_college_id") : null;
 
@@ -236,21 +245,22 @@ async function rawAdminApiRequest<T>(
     }
 
     if (!res.ok) {
-      if (res.status === 404) {
-        return {
-          success: false,
-          error: `API route not found (404): ${getApiBase()}${endpoint}. Make sure the backend API is running.`,
-        };
-      }
       const detail =
         typeof data?.detail === "string"
           ? data.detail
           : Array.isArray(data?.detail)
             ? data.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ")
             : null;
+      const requestId = data?.request_id || res.headers.get("X-Request-ID") || undefined;
+      const fallback = res.status === 404
+        ? `API route not found (404): ${getApiBase()}${endpoint}. Make sure the backend API is running.`
+        : "An administrative API error occurred.";
+      const error = detail || data?.message || data?.error || fallback;
       return {
         success: false,
-        error: detail || data?.message || data?.error || "An administrative API error occurred.",
+        error: requestId ? `${error} (Request ID: ${requestId})` : error,
+        status: res.status,
+        requestId,
       };
     }
     if (!data || typeof data !== "object") {

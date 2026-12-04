@@ -121,9 +121,11 @@ export default function CrawlerManagementPage() {
       const res = await collegeAdminService.getCrawlEvents(jobId);
       if (res.success && res.data) {
         setEvents(res.data);
+      } else {
+        setLoadError(res.error || "Unable to load crawl job events.");
       }
     } catch (err) {
-      console.error("Failed to load crawl events:", err);
+      setLoadError(err instanceof Error ? err.message : "Unable to load crawl job events.");
     }
   };
 
@@ -141,6 +143,10 @@ export default function CrawlerManagementPage() {
           collegeAdminService.getCrawlJobs(),
           collegeAdminService.getCrawledPages(),
         ]);
+        const failures = [jobsRes, pagesRes]
+          .filter((result) => !result.success)
+          .map((result) => result.error || "A crawler telemetry request failed.");
+        if (failures.length) setLoadError(failures.join(" "));
         if (jobsRes.success && jobsRes.data) {
           setJobs(jobsRes.data);
           const current = jobsRes.data.find((j) => j.id === activeJob?.id) || jobsRes.data.find((j) => j.status === "RUNNING") || jobsRes.data[0];

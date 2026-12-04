@@ -74,4 +74,27 @@ describe("adminApiRequest cookie session", () => {
     expect(fetchMock.mock.calls[2][1].credentials).toBe("include");
     expect(fetchMock.mock.calls[4][1].credentials).toBe("include");
   });
+
+  it("preserves authorization errors and their request IDs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: new Headers({
+        "content-type": "application/json",
+        "X-Request-ID": "req-safe-123",
+      }),
+      json: async () => ({ detail: "College assignment does not permit this request." }),
+    }));
+
+    const result = await adminApiRequest("/college-admin/dashboard", {
+      forceFresh: true,
+    });
+
+    expect(result).toEqual({
+      success: false,
+      error: "College assignment does not permit this request. (Request ID: req-safe-123)",
+      status: 403,
+      requestId: "req-safe-123",
+    });
+  });
 });

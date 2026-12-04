@@ -19,7 +19,7 @@ export default function CollegesPage() {
     if (currentSelected) setSelectedId(currentSelected);
 
     collegeService
-      .getColleges(true)
+      .getColleges()
       .then((res) => {
         if (res.success && res.data) {
           setColleges(res.data);

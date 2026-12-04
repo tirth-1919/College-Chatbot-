@@ -97,9 +97,11 @@ export default function DocumentManagementPage() {
         const res = await collegeAdminService.getDocuments(statusFilter === "ALL" ? undefined : statusFilter);
         if (res.success && res.data) {
           setDocuments(res.data);
+        } else {
+          setLoadError(res.error || "Unable to refresh institutional document status.");
         }
       } catch (err) {
-        console.error("Document status poll error:", err);
+        setLoadError(err instanceof Error ? err.message : "Unable to refresh institutional document status.");
       }
     }, 3500);
 

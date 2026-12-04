@@ -14,6 +14,7 @@ from app.models.academic import AcademicCourse, CollegeGalleryImage
 from app.models.college import College
 from app.models.user import User
 from app.repositories.college_repository import CollegeRepository
+from app.repositories.membership_repository import MembershipRepository
 from app.repositories.registration_repository import RegistrationRepository
 from app.schemas.college import (
     CollegeCreateRequest,
@@ -143,6 +144,7 @@ async def list_colleges(
     """Returns a list of approved colleges for students to select from."""
     college_repo = CollegeRepository(session)
     only_approved = True
+    college_ids = None
 
     if all_colleges:
         if not current_user or current_user.role != "SUPER_ADMIN":
@@ -151,8 +153,19 @@ async def list_colleges(
                 detail="Only Super Administrators can list unapproved colleges.",
             )
         only_approved = False
+    elif current_user and current_user.role == "COLLEGE_ADMIN":
+        membership = await MembershipRepository(session).get_by_user_id(current_user.id)
+        if membership:
+            college_ids = [membership.college_id]
+    elif current_user and current_user.role == "STUDENT":
+        memberships = await MembershipRepository(session).list_by_user_id(current_user.id)
+        if memberships:
+            college_ids = [membership.college_id for membership in memberships]
 
-    colleges = await college_repo.list_colleges(only_approved=only_approved)
+    colleges = await college_repo.list_colleges(
+        only_approved=only_approved,
+        college_ids=college_ids,
+    )
     return APIResponse(
         success=True,
         message=f"Retrieved {len(colleges)} colleges",

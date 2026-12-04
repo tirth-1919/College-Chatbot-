@@ -11,8 +11,8 @@ export type AdmissionDeadline = {
 };
 
 export const collegeService = {
-  async getColleges(onlyApproved: boolean = true) {
-    return apiRequest<College[]>(`/colleges${onlyApproved ? "" : "?all_colleges=true"}`);
+  async getColleges() {
+    return apiRequest<College[]>("/colleges");
   },
 
   async getCollegeByIdOrSlug(idOrSlug: string) {
