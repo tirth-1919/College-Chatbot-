@@ -79,7 +79,6 @@ from app.schemas.college_admin import (
     CrawlJobResponse,
     CrawlEventResponse,
     WebsitePageResponse,
-    DocumentCreateRequest,
     DocumentDetailResponse,
     DocumentPageResponse,
     DocumentStatusResponse,
@@ -1068,93 +1067,15 @@ async def upload_pdf_document(
 
 @router.post(
     "/documents/upload",
-    response_model=APIResponse[DocumentDetailResponse],
-    status_code=status.HTTP_201_CREATED,
-    summary="Register document metadata (JSON backward compatible — requires pre-uploaded file)",
+    status_code=status.HTTP_410_GONE,
+    summary="Deprecated — use the binary PDF upload endpoint",
+    dependencies=[Depends(get_college_context)],
 )
-async def register_uploaded_document(
-    req: DocumentCreateRequest,
-    ctx: CollegeTenantContext = Depends(get_college_context),
-):
-    """Registers metadata for a document that the caller has already uploaded to private storage.
-
-    The caller must supply a real SHA-256 checksum via ``checksum_sha256``.
-    The object at the derived storage path must already exist in Supabase Storage.
-    Use POST /upload-file to upload a new PDF binary instead.
-    """
-    college = ctx.college
-    current_user = ctx.user
-    if not req.original_filename.lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only PDF documents are supported for ingestion.",
-        )
-
-    if req.file_size_bytes > 50 * 1024 * 1024:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File size exceeds the 50 MB platform upload limit.",
-        )
-
-    # Require a real checksum — refuse auto-generated fake values.
-    checksum = getattr(req, "checksum_sha256", None)
-    if not checksum or checksum.startswith("sha256_") or len(checksum) != 64:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                "A valid SHA-256 checksum (64 hex characters) is required. "
-                "Upload the file first using POST /upload-file."
-            ),
-        )
-
-    # Derive the expected storage path and verify the object exists before creating a DB record.
-    doc_id = uuid.uuid4()
-    storage_path = document_storage_service.build_storage_path(college.id, doc_id)
-
-    object_exists = False
-    try:
-        await document_storage_service.get_signed_url(college.id, storage_path)
-        object_exists = True
-    except FileNotFoundError:
-        object_exists = False
-    except Exception:
-        # If the storage service is not configured (local dev), allow the record.
-        object_exists = not document_storage_service.is_supabase_configured
-
-    if not object_exists:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Storage object not found at the expected path. Upload the file first.",
-        )
-
-    repo = CollegeAdminRepository(ctx.session)
-    doc = Document(
-        id=doc_id,
-        college_id=college.id,
-        uploaded_by_user_id=current_user.id,
-        original_filename=req.original_filename.strip(),
-        storage_path=storage_path,
-        mime_type="application/pdf",
-        file_size_bytes=req.file_size_bytes,
-        total_pages=0,
-        checksum_sha256=checksum,
-        processing_status="QUEUED",
-        category=req.category or "GENERAL",
-        description=req.description,
-    )
-    created = await repo.create_document(doc)
-
-    res_item = DocumentDetailResponse.model_validate(created)
-    # Return null rather than crashing if signed URL cannot be generated.
-    try:
-        res_item.download_url = await document_storage_service.get_signed_url(college.id, created.storage_path)
-    except Exception:
-        res_item.download_url = None
-
-    return APIResponse(
-        success=True,
-        message=f"Document '{doc.original_filename}' registered for processing",
-        data=res_item,
+async def register_uploaded_document():
+    """Reject metadata-only registration; binary upload owns record creation and dispatch."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="This endpoint is no longer supported. Upload the PDF using POST /documents/upload-file.",
     )
 
 

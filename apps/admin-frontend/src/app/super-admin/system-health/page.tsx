@@ -20,16 +20,20 @@ export default function SystemHealthPage() {
   const [health, setHealth] = useState<PlatformHealth | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isProbing, setIsProbing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchHealth = async () => {
     setIsProbing(true);
+    setLoadError(null);
     try {
       const res = await superAdminService.getHealthMetrics();
       if (res.success && res.data) {
         setHealth(res.data);
+      } else {
+        setLoadError(res.error || res.message || "Health metrics could not be loaded.");
       }
     } catch (err) {
-      console.error("Health probe failed:", err);
+      setLoadError(err instanceof Error ? err.message : "Health metrics could not be loaded.");
     } finally {
       setIsLoading(false);
       setIsProbing(false);
@@ -44,56 +48,84 @@ export default function SystemHealthPage() {
     return () => window.clearInterval(refreshTimer);
   }, []);
 
-  const data = health || {
-    status: "NOT VERIFIED",
-    database: {
-      status: "UNAVAILABLE",
-      engine: "PostgreSQL 15+",
-      pgvector: "NOT VERIFIED",
-      pgvector_version: null,
-      vector_count: null,
-      vector_storage_mb: null,
-      vector_index_storage_mb: null,
-    },
-    redis_broker: { status: "NOT VERIFIED" },
-    supabase_storage: {
-      status: "UNAVAILABLE",
-      bucket: "college-documents",
-      object_count: null,
-      storage_used_mb: null,
-    },
-    celery_workers: { status: "NOT VERIFIED", workers_online: 0, beat_status: "NOT VERIFIED" },
-    smtp: { status: "NOT VERIFIED" },
-    ocr: { status: "NOT VERIFIED" },
-    gemini: { status: "NOT VERIFIED", configured: false, observed_status: "NOT VERIFIED" },
-    timestamp: new Date().toISOString(),
-  };
+  const header = (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div>
+        <h1 className="text-xl font-bold text-[#F5F5F5] tracking-tight flex items-center gap-2">
+          <HeartPulse className="h-5 w-5 text-[#10B981]" />
+          Infrastructure Telemetry & Health Probe
+        </h1>
+        <p className="text-xs text-[#A1A1AA] mt-1">
+          Read-only checks for PostgreSQL, Storage, Redis, workers, Beat, SMTP, OCR, and observed Gemini health.
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          onClick={fetchHealth}
+          disabled={isProbing}
+          className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A2A30] bg-[#111114] hover:bg-[#1F1F23] text-xs font-medium text-[#F5F5F5] transition"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isProbing ? "animate-spin text-[#6366F1]" : ""}`} />
+          <span>
+            {isProbing ? "Probing Services..." : loadError && !health ? "Retry health check" : "Probe Infrastructure"}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  if (!health) {
+    return (
+      <div className="max-w-7xl mx-auto space-y-6">
+        {header}
+        {isLoading || isProbing ? (
+          <div
+            role="status"
+            className="flex items-center gap-3 rounded-xl border border-[#2A2A30] bg-[#111114] p-5 text-sm text-[#D4D4D8]"
+          >
+            <RefreshCw className="h-4 w-4 animate-spin text-[#6366F1]" />
+            Loading infrastructure health metrics…
+          </div>
+        ) : (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-xl border border-amber-800/50 bg-amber-950/20 p-5 text-sm text-amber-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p>{loadError || "Health metrics could not be loaded."}</p>
+              <p className="mt-1 text-xs text-amber-100/70">
+                No backend health status is available yet. Retry the health check.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const data = health;
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-[#F5F5F5] tracking-tight flex items-center gap-2">
-            <HeartPulse className="h-5 w-5 text-[#10B981]" />
-            Infrastructure Telemetry & Health Probe
-          </h1>
-          <p className="text-xs text-[#A1A1AA] mt-1">
-            Read-only checks for PostgreSQL, Storage, Redis, workers, Beat, SMTP, OCR, and observed Gemini health.
-          </p>
-        </div>
+      {header}
 
-        <div className="flex items-center gap-3">
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-amber-800/50 bg-amber-950/20 p-4 text-sm text-amber-200"
+        >
+          <span>Health refresh failed: {loadError}. Showing the most recent successful results.</span>
           <button
             onClick={fetchHealth}
             disabled={isProbing}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2A2A30] bg-[#111114] hover:bg-[#1F1F23] text-xs font-medium text-[#F5F5F5] transition"
+            className="shrink-0 rounded-lg border border-amber-700/60 px-3 py-1 text-xs font-medium hover:bg-amber-900/30 disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isProbing ? "animate-spin text-[#6366F1]" : ""}`} />
-            <span>{isProbing ? "Probing Services..." : "Probe Infrastructure"}</span>
+            Retry
           </button>
         </div>
-      </div>
+      )}
 
       {/* Main Status Banner */}
       <div className="p-6 rounded-2xl border border-[#2A2A30] bg-gradient-to-r from-[#111114] to-[#18181B] flex items-center justify-between">

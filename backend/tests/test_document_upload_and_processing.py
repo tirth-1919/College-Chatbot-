@@ -157,14 +157,14 @@ async def test_upload_pdf_document_db_commit_failure_cleans_up_storage():
         assert len(delete_called) == 1
 
 
-# Test 4: register_uploaded_document (after fix) — returns 422 for missing checksum, no DB record created
+# Test 4: metadata-only registration is disabled and creates no document
 @pytest.mark.asyncio
-async def test_register_uploaded_document_requires_checksum():
-    """Verify that the JSON endpoint rejects requests without a valid checksum."""
+async def test_register_uploaded_document_returns_gone_without_side_effects():
+    """Verify that the deprecated JSON route cannot create an unprocessed document."""
     from httpx import AsyncClient, ASGITransport
     from app.main import app
-    from app.dependencies.auth import get_current_user
     from app.models.user import User
+    from app.api.v1 import college_admin as college_admin_module
     from app.api.v1.college_admin import CollegeTenantContext, get_college_context
     from app.models.college import College
 
@@ -176,21 +176,148 @@ async def test_register_uploaded_document_requires_checksum():
         status="APPROVED",
     )
 
-    test_context = CollegeTenantContext(mock_college, AsyncMock(), mock_user)
+    mock_session = AsyncMock()
+    test_context = CollegeTenantContext(mock_college, mock_session, mock_user)
+    original_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_college_context] = lambda: test_context
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(
-            "/api/v1/college-admin/documents/upload",
-            json={
-                "original_filename": "test.pdf",
-                "file_size_bytes": 1024,
-            },
-        )
-        assert response.status_code == 422
-        assert "checksum" in response.json()["detail"].lower()
+    try:
+        with (
+            patch.object(college_admin_module, "CollegeAdminRepository") as repository,
+            patch.object(
+                college_admin_module.document_storage_service,
+                "get_signed_url",
+                new_callable=AsyncMock,
+            ) as get_signed_url,
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/college-admin/documents/upload",
+                    json={
+                        "original_filename": "test.pdf",
+                        "file_size_bytes": 1024,
+                        "checksum_sha256": "a" * 64,
+                    },
+                )
+
+            assert response.status_code == 410
+            assert "upload-file" in response.json()["detail"]
+            repository.assert_not_called()
+            get_signed_url.assert_not_awaited()
+            mock_session.add.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+
+@pytest.mark.asyncio
+async def test_register_uploaded_document_still_requires_tenant_authorization():
+    """Verify that disabling metadata registration does not bypass authentication."""
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.database.session import get_db
+
+    original_overrides = app.dependency_overrides.copy()
+
+    async def isolated_db_session():
+        yield AsyncMock()
 
     app.dependency_overrides.clear()
+    app.dependency_overrides[get_db] = isolated_db_session
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/college-admin/documents/upload",
+                json={
+                    "original_filename": "test.pdf",
+                    "file_size_bytes": 1024,
+                    "checksum_sha256": "a" * 64,
+                },
+            )
+        assert response.status_code == 401
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_document_dispatches_processing_once():
+    """Verify the canonical binary upload still creates and dispatches one document."""
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+    from app.api.v1 import college_admin as college_admin_module
+    from app.api.v1.college_admin import CollegeTenantContext, get_college_context
+    from app.core.config import settings
+    from app.models.college import College
+    from app.models.document import Document
+    from app.models.user import User
+
+    college_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    mock_user = User(id=user_id, email="admin@ait.ac.in", role="COLLEGE_ADMIN")
+    mock_college = College(
+        id=college_id,
+        name="Test College",
+        official_domain="ait.ac.in",
+        status="APPROVED",
+    )
+    mock_doc = Document(
+        id=doc_id,
+        college_id=college_id,
+        uploaded_by_user_id=user_id,
+        original_filename="test.pdf",
+        storage_path=f"{college_id}/{doc_id}.pdf",
+        mime_type="application/pdf",
+        file_size_bytes=len(_valid_pdf_bytes()),
+        total_pages=1,
+        checksum_sha256="a" * 64,
+        processing_status="QUEUED",
+        category="GENERAL",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    test_context = CollegeTenantContext(mock_college, AsyncMock(), mock_user)
+    original_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_college_context] = lambda: test_context
+
+    try:
+        with (
+            patch.object(settings, "CELERY_WORKERS_ENABLED", True),
+            patch.object(
+                college_admin_module.document_service,
+                "register_and_upload",
+                new_callable=AsyncMock,
+                return_value=(mock_doc, False),
+            ) as register_and_upload,
+            patch.object(
+                college_admin_module,
+                "dispatch_document_processing",
+                new_callable=AsyncMock,
+                return_value="CELERY",
+            ) as dispatch_document_processing,
+            patch.object(
+                college_admin_module.document_storage_service,
+                "get_signed_url",
+                new_callable=AsyncMock,
+                return_value="https://example.test/signed-document",
+            ),
+        ):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/college-admin/documents/upload-file",
+                    files={"file": ("test.pdf", _valid_pdf_bytes(), "application/pdf")},
+                    data={"category": "GENERAL"},
+                )
+
+            assert response.status_code == 201
+            assert response.json()["data"]["processing_status"] == "QUEUED"
+            register_and_upload.assert_awaited_once()
+            dispatch_document_processing.assert_awaited_once_with(doc_id, college_id)
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
 
 
 # Test 5: list_documents — missing storage object → download_url: null, no exception
