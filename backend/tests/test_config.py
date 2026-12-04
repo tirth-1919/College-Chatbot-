@@ -68,13 +68,23 @@ def test_environment_independent_from_debug():
         assert s1.DEBUG is True
 
     # Development with debug disabled
-    with mock.patch.dict(os.environ, {"ENVIRONMENT": "development", "DEBUG": "false"}):
+    with mock.patch.dict(
+        os.environ,
+        {
+            "ENVIRONMENT": "development",
+            "DEBUG": "false",
+            "AI_PROVIDER_CALLS_ENABLED": "true",
+        },
+    ):
         s2 = Settings()
         assert s2.ENVIRONMENT == "development"
         assert s2.DEBUG is False
 
     # Staging default debug (False)
-    with mock.patch.dict(os.environ, {"ENVIRONMENT": "staging"}):
+    with mock.patch.dict(
+        os.environ,
+        {"ENVIRONMENT": "staging", "AI_PROVIDER_CALLS_ENABLED": "true"},
+    ):
         os.environ.pop("DEBUG", None)
         s3 = Settings(ADMIN_FRONTEND_URL="https://admin.example.test")
         assert s3.ENVIRONMENT == "staging"
