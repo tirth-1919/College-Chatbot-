@@ -52,3 +52,54 @@ async def test_unassigned_student_can_still_access_public_college_information():
     result = await service.validate_user_access_to_college(student, college_id)
 
     assert result is college
+
+
+@pytest.mark.asyncio
+async def test_chat_access_requires_membership_for_unassigned_student():
+    college_id = uuid.uuid4()
+    student = User(
+        id=uuid.uuid4(),
+        email="unassigned-chat-student@example.invalid",
+        hashed_password="unused",
+        full_name="Unassigned Chat Student",
+        role="STUDENT",
+    )
+    college = SimpleNamespace(id=college_id, is_active=True, status="APPROVED")
+    service = TenantService(AsyncMock())
+    service.get_active_college = AsyncMock(return_value=college)
+    service.membership_repo.user_belongs_to_college = AsyncMock(return_value=False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.validate_user_access_to_college(
+            student, college_id, require_membership=True
+        )
+
+    assert exc_info.value.status_code == 403
+    service.membership_repo.user_belongs_to_college.assert_awaited_once_with(
+        student.id, college_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_access_accepts_student_with_verified_membership():
+    college_id = uuid.uuid4()
+    student = User(
+        id=uuid.uuid4(),
+        email="ait-chat-student@example.invalid",
+        hashed_password="unused",
+        full_name="AIT Chat Student",
+        role="STUDENT",
+    )
+    college = SimpleNamespace(id=college_id, is_active=True, status="APPROVED")
+    service = TenantService(AsyncMock())
+    service.get_active_college = AsyncMock(return_value=college)
+    service.membership_repo.user_belongs_to_college = AsyncMock(return_value=True)
+
+    result = await service.validate_user_access_to_college(
+        student, college_id, require_membership=True
+    )
+
+    assert result is college
+    service.membership_repo.user_belongs_to_college.assert_awaited_once_with(
+        student.id, college_id
+    )

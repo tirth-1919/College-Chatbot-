@@ -51,6 +51,7 @@ from app.api.v1.chat import (
 )
 from app.database import session as db_session_module
 from app.models.ai import AIProviderEvent
+from app.repositories.chat_repository import ChatRepository
 from app.schemas.chat import ChatMessageResponse, CreateSessionRequest, SendMessageRequest
 
 TEST_VISITOR_TOKEN = "test-anonymous-session-capability"
@@ -201,7 +202,7 @@ def _chat_env(*, chat_session, rag_result, college_header=None,
 
     session = AsyncMock()
 
-    async def _validate_user_college(_service, _user, college_id):
+    async def _validate_user_college(_service, _user, college_id, **kwargs):
         return SimpleNamespace(id=college_id)
 
     async def _validate_college(_service, college_id):
@@ -363,7 +364,7 @@ async def test_chat_session_creation_returns_only_after_commit(fail_commit):
     if fail_commit:
         session.commit.side_effect = RuntimeError("commit failed")
 
-    async def persist(chat_session):
+    async def persist(chat_session, **kwargs):
         now = datetime.now(timezone.utc)
         chat_session.created_at = now
         chat_session.updated_at = now
@@ -375,7 +376,7 @@ async def test_chat_session_creation_returns_only_after_commit(fail_commit):
         new=AsyncMock(return_value=SimpleNamespace(id=college_id)),
     ), patch(
         "app.api.v1.chat._set_chat_context",
-        new=AsyncMock(),
+        new=AsyncMock(return_value=(SimpleNamespace(id=college_id), False)),
     ), patch(
         "app.api.v1.chat.ChatRepository.create_session",
         new=AsyncMock(side_effect=persist),
@@ -408,7 +409,7 @@ async def test_anonymous_session_creation_sets_tenant_and_visitor_context_before
     async def record_visitor_context(*args, **kwargs):
         events.append("visitor_context")
 
-    async def persist_chat_session(chat_session):
+    async def persist_chat_session(chat_session, **kwargs):
         events.append("insert")
         persisted_sessions.append(chat_session)
         now = datetime.now(timezone.utc)
@@ -455,13 +456,14 @@ async def test_anonymous_session_creation_sets_tenant_and_visitor_context_before
 async def test_authenticated_session_creation_uses_user_and_validated_tenant_context():
     college_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
     user = make_user(uuid.uuid4())
+    user.college_id = None
     request = MagicMock()
     request.headers.get.return_value = str(college_id)
     req = CreateSessionRequest(college_id=college_id)
     session = AsyncMock()
     persisted = []
 
-    async def persist_chat_session(chat_session):
+    async def persist_chat_session(chat_session, **kwargs):
         now = datetime.now(timezone.utc)
         chat_session.created_at = now
         chat_session.updated_at = now
@@ -472,13 +474,13 @@ async def test_authenticated_session_creation_uses_user_and_validated_tenant_con
         patch(
             "app.api.v1.chat.TenantService.validate_user_access_to_college",
             new=AsyncMock(return_value=SimpleNamespace(id=college_id)),
-        ),
+        ) as validate_access,
         patch("app.api.v1.chat.set_rls_context", new_callable=AsyncMock) as set_rls,
         patch("app.api.v1.chat.set_chat_visitor_token", new_callable=AsyncMock) as set_visitor,
         patch(
             "app.api.v1.chat.ChatRepository.create_session",
             new=AsyncMock(side_effect=persist_chat_session),
-        ),
+        ) as create_session,
     ):
         response = await create_chat_session(req, request, user, session)
 
@@ -493,6 +495,100 @@ async def test_authenticated_session_creation_uses_user_and_validated_tenant_con
         is_super_admin=False,
     )
     set_visitor.assert_awaited_once_with(session, None)
+    validate_access.assert_awaited_once_with(
+        user, college_id, require_membership=True
+    )
+    assert create_session.await_args.kwargs == {
+        "actor_role": "STUDENT",
+        "membership_verified": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_student_without_membership_is_denied_before_chat_insert():
+    college_id = uuid.uuid4()
+    user = make_user(uuid.uuid4())
+    user.college_id = None
+    request = MagicMock()
+    request.headers.get.return_value = str(college_id)
+    req = CreateSessionRequest(college_id=college_id)
+    session = AsyncMock()
+
+    with (
+        patch(
+            "app.api.v1.chat.TenantService.validate_user_access_to_college",
+            new=AsyncMock(
+                side_effect=HTTPException(
+                    status_code=403,
+                    detail="Cross-tenant access denied: You are not a member of this college.",
+                )
+            ),
+        ) as validate_access,
+        patch(
+            "app.api.v1.chat.ChatRepository.create_session",
+            new_callable=AsyncMock,
+        ) as create_session,
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await create_chat_session(req, request, user, session)
+
+    assert exc_info.value.status_code == 403
+    validate_access.assert_awaited_once_with(
+        user, college_id, require_membership=True
+    )
+    create_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_repository_checkpoint_logs_safe_authenticated_context(caplog):
+    college_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    visitor_hash = hashlib.sha256(TEST_VISITOR_TOKEN.encode("utf-8")).hexdigest()
+    chat_session = MagicMock()
+    chat_session.college_id = college_id
+    chat_session.user_id = user_id
+    chat_session.visitor_token_hash = visitor_hash
+    connection = MagicMock()
+    transaction = object()
+    result = MagicMock()
+    result.mappings.return_value.one.return_value = {
+        "resolved_tenant_id": college_id,
+        "resolved_user_id": user_id,
+        "database_backend_pid": 123,
+        "visitor_context_present": False,
+        "visitor_hash_matches": True,
+    }
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.connection = AsyncMock(return_value=connection)
+    session.sync_session = MagicMock()
+    session.sync_session.get_transaction.return_value = transaction
+    session.sync_session.in_transaction.return_value = True
+    session.execute = AsyncMock(return_value=result)
+
+    caplog.set_level(logging.INFO, logger="college_chatbot.repositories.chat")
+    await ChatRepository(session).create_session(
+        chat_session,
+        actor_role="STUDENT",
+        membership_verified=True,
+    )
+
+    assert (
+        f"tenant_context=VALID resolved_tenant_id={college_id} "
+        "visitor_context=MISSING visitor_hash=MATCH"
+    ) in caplog.text
+    assert "authenticated_user_id_present=True" in caplog.text
+    assert "authenticated_role=STUDENT" in caplog.text
+    assert f"selected_tenant_id={college_id}" in caplog.text
+    assert "membership_status=VERIFIED" in caplog.text
+    assert "tenant_context_set=YES" in caplog.text
+    assert f"resolved_user_id={user_id}" in caplog.text
+    assert "db_connection_continuity=SAME" in caplog.text
+    assert "db_transaction_continuity=SAME" in caplog.text
+    assert "expected_insert_branch=AUTHENTICATED_USER" in caplog.text
+    assert TEST_VISITOR_TOKEN not in caplog.text
+    assert visitor_hash not in caplog.text
 
 
 @pytest.mark.asyncio

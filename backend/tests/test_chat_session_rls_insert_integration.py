@@ -2,18 +2,23 @@
 
 import hashlib
 import logging
+import secrets
 import uuid
 
 import httpx
 import pytest
 from sqlalchemy import delete, event, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.database.connection import async_engine
 from app.main import app
 from app.models.chat import ChatSession
+from app.models.user import User
 from app.repositories.chat_repository import ChatRepository
+from app.repositories.membership_repository import MembershipRepository
+from app.repositories.user_repository import UserRepository
+from app.security.jwt import create_access_token
+from app.security.password import hash_password
 from app.database.session import (
     AsyncSessionFactory,
     set_chat_visitor_token,
@@ -21,10 +26,10 @@ from app.database.session import (
 )
 from tests.config import (
     AIT_COLLEGE_ID,
-    ASYNC_ADMIN_URL,
     COLLEGE_ADMIN_EMAIL,
     RCTI_COLLEGE_ID,
-    assert_disposable_loopback_target,
+    STUDENT_EMAIL,
+    SUPER_ADMIN_EMAIL,
     verify_safety_guard,
 )
 
@@ -209,32 +214,267 @@ async def test_anonymous_visitor_can_create_session_with_matching_tenant_and_tok
 
 async def _find_ait_admin_id():
     assert verify_safety_guard().get("status") == "SAFE"
-    assert_disposable_loopback_target(ASYNC_ADMIN_URL, expected_user="postgres")
-    admin_engine = create_async_engine(ASYNC_ADMIN_URL, pool_pre_ping=True)
+    async with AsyncSessionFactory() as session:
+        account = await UserRepository(session).get_auth_account_by_email(
+            COLLEGE_ADMIN_EMAIL
+        )
+        if (
+            not account
+            or account.role != "COLLEGE_ADMIN"
+            or not account.is_active
+        ):
+            return None
+
+        await set_rls_context(
+            session,
+            college_id=AIT_ID,
+            user_id=account.id,
+            is_super_admin=False,
+        )
+        if not await MembershipRepository(session).user_belongs_to_college(
+            account.id, AIT_ID
+        ):
+            return None
+        return account.id
+
+
+@pytest.mark.asyncio
+async def test_ait_student_creates_session_and_history_stays_user_and_tenant_scoped(
+    caplog, quiet_sql_logging
+):
+    assert verify_safety_guard().get("status") == "SAFE"
+    async with AsyncSessionFactory() as lookup_session:
+        student = await UserRepository(lookup_session).get_auth_account_by_email(
+            STUDENT_EMAIL
+        )
+        assert student is not None
+        assert student.role == "STUDENT"
+        assert student.is_active
+        assert await MembershipRepository(
+            lookup_session
+        ).user_belongs_to_college(student.id, AIT_ID)
+
+    token = create_access_token(
+        subject=str(student.id),
+        role=student.role,
+        additional_claims={"email": student.email},
+    )
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "X-College-ID": str(AIT_ID),
+    }
+    connection_locations = {}
+    created_session_id = None
+
+    def record_statement_connection(
+        connection, cursor, statement, parameters, context, executemany
+    ):
+        location = (
+            id(connection.connection.driver_connection),
+            id(connection.get_transaction()),
+        )
+        normalized_statement = statement.lower()
+        if "chat_session_rls_context_checkpoint" in normalized_statement:
+            connection_locations["checkpoint"] = location
+        elif (
+            normalized_statement.lstrip().startswith("insert")
+            and "chat_sessions" in normalized_statement
+        ):
+            connection_locations["insert"] = location
+
+    event.listen(
+        async_engine.sync_engine,
+        "before_cursor_execute",
+        record_statement_connection,
+    )
+    caplog.set_level(logging.INFO, logger="college_chatbot.repositories.chat")
     try:
-        async with admin_engine.connect() as connection:
-            return await connection.scalar(
-                text(
-                    """
-                    SELECT account.id
-                    FROM public.users AS account
-                    JOIN public.college_memberships AS membership
-                      ON membership.user_id = account.id
-                    WHERE account.email = :email
-                      AND account.role::text = 'COLLEGE_ADMIN'
-                      AND account.is_active
-                      AND membership.college_id = :college_id
-                      AND membership.role_in_college::text = 'ADMIN'
-                    LIMIT 1
-                    """
-                ),
-                {
-                    "email": COLLEGE_ADMIN_EMAIL,
-                    "college_id": AIT_ID,
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat/sessions",
+                headers=headers,
+                json={
+                    "college_id": str(AIT_ID),
+                    "session_title": "Authenticated AIT RLS integration",
+                    "language": "en",
                 },
             )
+            assert response.status_code == 201
+            created = response.json()["data"]
+            created_session_id = uuid.UUID(created["id"])
+            assert created["user_id"] == str(student.id)
+            assert created["college_id"] == str(AIT_ID)
+            assert created.get("visitor_token") is None
+            assert connection_locations["checkpoint"] == connection_locations["insert"]
+            assert f"resolved_tenant_id={AIT_ID}" in caplog.text
+            assert f"resolved_user_id={student.id}" in caplog.text
+            assert "authenticated_role=STUDENT" in caplog.text
+            assert "membership_status=VERIFIED" in caplog.text
+            assert "db_connection_continuity=SAME" in caplog.text
+            assert "db_transaction_continuity=SAME" in caplog.text
+
+            student_history = await client.get(
+                "/api/v1/chat/sessions",
+                headers=headers,
+            )
+            assert student_history.status_code == 200
+            assert created["id"] in {
+                item["id"] for item in student_history.json()["data"]
+            }
+
+            admin_id = await _find_ait_admin_id()
+            assert admin_id is not None
+            admin_token = create_access_token(
+                subject=str(admin_id),
+                role="COLLEGE_ADMIN",
+                additional_claims={"email": COLLEGE_ADMIN_EMAIL},
+            )
+            admin_history = await client.get(
+                "/api/v1/chat/sessions",
+                headers={
+                    "Authorization": f"Bearer {admin_token}",
+                    "X-College-ID": str(AIT_ID),
+                },
+            )
+            assert admin_history.status_code == 200
+            assert created["id"] not in {
+                item["id"] for item in admin_history.json()["data"]
+            }
+
+            other_tenant_history = await client.get(
+                "/api/v1/chat/sessions",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-College-ID": str(RCTI_ID),
+                },
+            )
+            assert other_tenant_history.status_code == 403
     finally:
-        await admin_engine.dispose()
+        event.remove(
+            async_engine.sync_engine,
+            "before_cursor_execute",
+            record_statement_connection,
+        )
+        if created_session_id is not None:
+            async with AsyncSessionFactory() as cleanup_session:
+                await set_rls_context(
+                    cleanup_session,
+                    college_id=AIT_ID,
+                    user_id=student.id,
+                    is_super_admin=False,
+                )
+                await cleanup_session.execute(
+                    delete(ChatSession).where(ChatSession.id == created_session_id)
+                )
+                await cleanup_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_student_without_ait_membership_is_denied_before_session_insert(
+    quiet_sql_logging,
+):
+    assert verify_safety_guard().get("status") == "SAFE"
+    user_id = uuid.uuid4()
+    email = f"rls-unassigned-{uuid.uuid4().hex}@example.test"
+    test_user = User(
+        id=user_id,
+        email=email,
+        hashed_password=hash_password(secrets.token_urlsafe(24)),
+        full_name="Isolated Unassigned RLS Student",
+        role="STUDENT",
+        is_verified=False,
+        is_active=True,
+    )
+    async with AsyncSessionFactory() as setup_session:
+        await set_rls_context(
+            setup_session,
+            college_id=None,
+            user_id=user_id,
+            is_super_admin=False,
+        )
+        await UserRepository(setup_session).create(test_user)
+        await setup_session.commit()
+
+    token = create_access_token(
+        subject=str(user_id),
+        role="STUDENT",
+        additional_claims={"email": email},
+    )
+    try:
+        async with AsyncSessionFactory() as check_session:
+            assert not await MembershipRepository(
+                check_session
+            ).user_belongs_to_college(user_id, AIT_ID)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            response = await client.post(
+                "/api/v1/chat/sessions",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-College-ID": str(AIT_ID),
+                },
+                json={
+                    "college_id": str(AIT_ID),
+                    "session_title": "Must be rejected",
+                    "language": "en",
+                },
+            )
+        assert response.status_code == 403
+        assert "not a member" in response.json()["detail"].lower()
+    finally:
+        async with AsyncSessionFactory() as cleanup_session:
+            super_admin = await UserRepository(
+                cleanup_session
+            ).get_auth_account_by_email(SUPER_ADMIN_EMAIL)
+            assert (
+                super_admin is not None
+                and super_admin.role == "SUPER_ADMIN"
+                and super_admin.is_active
+            )
+            await set_rls_context(
+                cleanup_session,
+                college_id=None,
+                user_id=super_admin.id,
+                is_super_admin=True,
+            )
+            await cleanup_session.execute(delete(User).where(User.id == user_id))
+            await cleanup_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_super_admin_cookie_uses_active_database_identity_for_global_college_list(
+    quiet_sql_logging,
+):
+    async with AsyncSessionFactory() as session:
+        account = await UserRepository(session).get_auth_account_by_email(
+            SUPER_ADMIN_EMAIL
+        )
+    assert account is not None
+    assert account.role == "SUPER_ADMIN"
+    assert account.is_active
+
+    token = create_access_token(
+        subject=str(account.id),
+        role=account.role,
+        additional_claims={"email": account.email},
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://127.0.0.1:8000",
+        cookies={"access_token": token},
+    ) as client:
+        response = await client.get("/api/v1/colleges?all_colleges=true")
+
+    assert response.status_code == 200
 
 
 @pytest.mark.asyncio

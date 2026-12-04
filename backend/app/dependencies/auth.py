@@ -130,6 +130,12 @@ async def get_current_user(
             detail="The user associated with this token no longer exists.",
         )
 
+    if user.role != token_role:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="The access token role no longer matches the user account.",
+        )
+
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -190,7 +196,29 @@ async def get_optional_current_user(
     )
     user_repo = UserRepository(session)
     user = await user_repo.get_by_id(user_id)
-    if user and user.is_active:
+    if not user:
+        token_email = token_payload.get("email")
+        auth_lookup = (
+            await user_repo.get_auth_account_by_email(token_email)
+            if isinstance(token_email, str) and token_email.strip()
+            else None
+        )
+        if (
+            auth_lookup
+            and auth_lookup.id == user_id
+            and auth_lookup.role == token_role
+            and auth_lookup.is_active
+        ):
+            user = User(
+                id=auth_lookup.id,
+                email=auth_lookup.email,
+                hashed_password=auth_lookup.hashed_password,
+                full_name=auth_lookup.full_name,
+                role=auth_lookup.role,
+                is_verified=auth_lookup.is_verified,
+                is_active=auth_lookup.is_active,
+            )
+    if user and user.is_active and user.role == token_role:
         # Set RLS context even for optional auth so queries stay tenant-safe
         await set_rls_context(
             session,

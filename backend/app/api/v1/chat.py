@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db, set_chat_visitor_token, set_rls_context
+from app.models.college import College
 from app.models.user import User
 from app.models.chat import ChatSession, ChatMessage
 from app.models.feedback_support import Feedback
@@ -163,14 +164,16 @@ async def _set_chat_context(
     college_id: uuid.UUID,
     current_user: Optional[User],
     visitor_token: Optional[str] = None,
-) -> None:
+) -> tuple[College, bool]:
     tenant_service = TenantService(session)
     if current_user:
         college = await tenant_service.validate_user_access_to_college(
-            current_user, college_id
+            current_user, college_id, require_membership=True
         )
+        membership_verified = current_user.role != "SUPER_ADMIN"
     else:
         college = await tenant_service.get_active_college(college_id)
+        membership_verified = False
     await set_rls_context(
         session,
         college_id=college.id,
@@ -178,6 +181,7 @@ async def _set_chat_context(
         is_super_admin=bool(current_user and current_user.role == "SUPER_ADMIN"),
     )
     await set_chat_visitor_token(session, visitor_token)
+    return college, membership_verified
 
 
 router = APIRouter(prefix="/chat", tags=["Student AI Chatbot"])
@@ -286,21 +290,10 @@ async def create_chat_session(
         )
 
     chat_repo = ChatRepository(session)
-    tenant_service = TenantService(session)
-    if current_user:
-        college = await tenant_service.validate_user_access_to_college(
-            current_user, req.college_id
-        )
-    else:
-        college = await tenant_service.get_active_college(req.college_id)
-    if not college:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Active and approved college institution required to initialize chat.",
-        )
-
     visitor_token = secrets.token_urlsafe(32) if current_user is None else None
-    await _set_chat_context(session, college.id, current_user, visitor_token)
+    college, membership_verified = await _set_chat_context(
+        session, req.college_id, current_user, visitor_token
+    )
 
     chat_session = ChatSession(
         id=uuid.uuid4(),
@@ -315,7 +308,11 @@ async def create_chat_session(
         is_active=True,
     )
 
-    created = await chat_repo.create_session(chat_session)
+    created = await chat_repo.create_session(
+        chat_session,
+        actor_role=current_user.role if current_user else None,
+        membership_verified=membership_verified,
+    )
     response_data = ChatSessionResponse.model_validate(created)
     response_data.visitor_token = visitor_token
     # Commit before returning 201 so deferred commit errors cannot be reported
@@ -671,21 +668,9 @@ async def switch_session_college(
     _assert_session_college(chat_session, requested_college_id)
     _assert_session_ownership(chat_session, current_user, visitor_token)
 
-    tenant_service = TenantService(session)
-    if current_user:
-        target_college = await tenant_service.validate_user_access_to_college(
-            current_user, req.new_college_id
-        )
-    else:
-        target_college = await tenant_service.get_active_college(req.new_college_id)
-    if not target_college:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Target college institution not found or inactive.",
-        )
-
-    # Establish target college RLS context
-    await _set_chat_context(session, target_college.id, current_user, visitor_token)
+    target_college, membership_verified = await _set_chat_context(
+        session, req.new_college_id, current_user, visitor_token
+    )
 
     new_session = ChatSession(
         college_id=target_college.id,
@@ -698,7 +683,11 @@ async def switch_session_college(
         language=chat_session.language,
         is_active=True,
     )
-    created = await chat_repo.create_session(new_session)
+    created = await chat_repo.create_session(
+        new_session,
+        actor_role=current_user.role if current_user else None,
+        membership_verified=membership_verified,
+    )
     response_data = ChatSessionResponse.model_validate(created)
     response_data.visitor_token = visitor_token
     await session.commit()

@@ -64,6 +64,128 @@ async def test_httponly_cookie_access_token_resolves_active_user():
 
 
 @pytest.mark.asyncio
+async def test_optional_cookie_auth_resolves_super_admin_through_identity_bound_lookup():
+    user_id = uuid.uuid4()
+    email = "super-admin@example.invalid"
+    token = create_access_token(
+        subject=str(user_id),
+        role="SUPER_ADMIN",
+        additional_claims={"email": email},
+    )
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"cookie", f"access_token={token}".encode())],
+            "method": "GET",
+            "path": "/api/v1/colleges",
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("test", 1234),
+            "scheme": "http",
+        }
+    )
+    auth_lookup = SimpleNamespace(
+        id=user_id,
+        email=email,
+        hashed_password="unused",
+        full_name="Test Super Admin",
+        role="SUPER_ADMIN",
+        is_verified=True,
+        is_active=True,
+    )
+    session = AsyncMock()
+
+    with patch("app.dependencies.auth.set_rls_context", new=AsyncMock()), patch(
+        "app.dependencies.auth.UserRepository.get_by_id",
+        new=AsyncMock(return_value=None),
+    ), patch(
+        "app.dependencies.auth.UserRepository.get_auth_account_by_email",
+        new=AsyncMock(return_value=auth_lookup),
+    ) as lookup:
+        resolved = await get_optional_current_user(None, session, request)
+
+    assert resolved is not None
+    assert resolved.id == user_id
+    assert resolved.role == "SUPER_ADMIN"
+    lookup.assert_awaited_once_with(email)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lookup_kind", "expected_role", "is_active", "same_subject"),
+    [
+        ("missing", None, False, False),
+        ("inactive", "SUPER_ADMIN", False, True),
+        ("wrong_role", "STUDENT", True, True),
+        ("wrong_subject", "SUPER_ADMIN", True, False),
+    ],
+)
+async def test_optional_super_admin_claim_requires_matching_active_database_account(
+    lookup_kind, expected_role, is_active, same_subject
+):
+    user_id = uuid.uuid4()
+    email = "super-admin@example.invalid"
+    token = create_access_token(
+        subject=str(user_id),
+        role="SUPER_ADMIN",
+        additional_claims={"email": email},
+    )
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"cookie", f"access_token={token}".encode())],
+            "method": "GET",
+            "path": "/api/v1/colleges",
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("test", 1234),
+            "scheme": "http",
+        }
+    )
+    auth_lookup = (
+        SimpleNamespace(
+            id=user_id if same_subject else uuid.uuid4(),
+            email=email,
+            hashed_password="unused",
+            full_name="Test Super Admin",
+            role=expected_role,
+            is_verified=True,
+            is_active=is_active,
+        )
+        if lookup_kind != "missing"
+        else None
+    )
+
+    with patch("app.dependencies.auth.set_rls_context", new=AsyncMock()), patch(
+        "app.dependencies.auth.UserRepository.get_by_id",
+        new=AsyncMock(return_value=None),
+    ), patch(
+        "app.dependencies.auth.UserRepository.get_auth_account_by_email",
+        new=AsyncMock(return_value=auth_lookup),
+    ) as lookup:
+        resolved = await get_optional_current_user(None, AsyncMock(), request)
+
+    assert resolved is None
+    lookup.assert_awaited_once_with(email)
+
+
+@pytest.mark.asyncio
+async def test_token_role_mismatch_with_loaded_database_account_is_rejected():
+    user_id = uuid.uuid4()
+    user = SimpleNamespace(id=user_id, role="STUDENT", is_active=True)
+    token = create_access_token(subject=str(user_id), role="SUPER_ADMIN")
+
+    with patch("app.dependencies.auth.set_rls_context", new=AsyncMock()), patch(
+        "app.dependencies.auth.UserRepository.get_by_id",
+        new=AsyncMock(return_value=user),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user(_credentials(token), AsyncMock())
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_expired_access_token_is_rejected():
     token = create_access_token(
         subject=str(uuid.uuid4()),

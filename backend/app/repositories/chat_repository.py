@@ -24,8 +24,17 @@ class ChatRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def create_session(self, chat_session: ChatSession) -> ChatSession:
+    async def create_session(
+        self,
+        chat_session: ChatSession,
+        *,
+        actor_role: Optional[str] = None,
+        membership_verified: bool = False,
+    ) -> ChatSession:
         """Persists a new conversational session."""
+        connection_before = await self.session.connection()
+        sync_session = self.session.sync_session
+        transaction_before = sync_session.get_transaction()
         checkpoint = (
             await self.session.execute(
                 text(
@@ -34,6 +43,7 @@ class ChatRepository:
                     SELECT
                         public.current_app_tenant() AS resolved_tenant_id,
                         public.current_app_user_id() AS resolved_user_id,
+                        pg_backend_pid() AS database_backend_pid,
                         NULLIF(
                             current_setting('app.chat_visitor_token', true),
                             ''
@@ -61,17 +71,52 @@ class ChatRepository:
                 {"visitor_token_hash": chat_session.visitor_token_hash or ""},
             )
         ).mappings().one()
+        connection_after = await self.session.connection()
+        transaction_after = sync_session.get_transaction()
         resolved_tenant_id = checkpoint["resolved_tenant_id"]
         tenant_context_valid = (
             resolved_tenant_id == chat_session.college_id
             and checkpoint["resolved_user_id"] == chat_session.user_id
         )
+        connection_continuity = (
+            connection_before.sync_connection is connection_after.sync_connection
+        )
+        transaction_continuity = (
+            transaction_before is not None
+            and transaction_before is transaction_after
+            and sync_session.in_transaction()
+        )
+        authenticated_user_present = chat_session.user_id is not None
+        resolved_role = actor_role or (
+            "UNKNOWN" if authenticated_user_present else "ANONYMOUS"
+        )
+        membership_status = (
+            "VERIFIED"
+            if membership_verified
+            else "NOT_REQUIRED"
+            if not authenticated_user_present or resolved_role == "SUPER_ADMIN"
+            else "UNVERIFIED"
+        )
         logger.info(
-            "tenant_context=%s resolved_tenant_id=%s visitor_context=%s visitor_hash=%s",
+            "tenant_context=%s resolved_tenant_id=%s visitor_context=%s "
+            "visitor_hash=%s authenticated_user_id_present=%s authenticated_role=%s "
+            "selected_tenant_id=%s membership_status=%s tenant_context_set=%s "
+            "resolved_user_id=%s db_connection_continuity=%s "
+            "db_transaction_continuity=%s db_backend_pid=%s expected_insert_branch=%s",
             "VALID" if tenant_context_valid else "INVALID",
             resolved_tenant_id or "null",
             "PRESENT" if checkpoint["visitor_context_present"] else "MISSING",
             "MATCH" if checkpoint["visitor_hash_matches"] else "MISMATCH",
+            authenticated_user_present,
+            resolved_role,
+            chat_session.college_id,
+            membership_status,
+            "YES" if tenant_context_valid else "NO",
+            checkpoint["resolved_user_id"] or "null",
+            "SAME" if connection_continuity else "CHANGED",
+            "SAME" if transaction_continuity else "CHANGED",
+            checkpoint["database_backend_pid"],
+            "AUTHENTICATED_USER" if authenticated_user_present else "ANONYMOUS_VISITOR",
         )
         self.session.add(chat_session)
         await self.session.flush()

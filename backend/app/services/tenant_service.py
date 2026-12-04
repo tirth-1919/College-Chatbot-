@@ -40,7 +40,11 @@ class TenantService:
         return college
 
     async def validate_user_access_to_college(
-        self, user: User, target_college_id: uuid.UUID
+        self,
+        user: User,
+        target_college_id: uuid.UUID,
+        *,
+        require_membership: bool = False,
     ) -> College:
         """Validates that a user has authorization to access the target college tenant.
 
@@ -49,10 +53,22 @@ class TenantService:
         - COLLEGE_ADMIN: Can only access their assigned college.
         - STUDENT: Assigned students are restricted to their memberships;
           unassigned students can query public information from active colleges.
+        - Callers that set ``require_membership`` require a membership for every
+          non-super-admin user, including student chat operations.
         """
         college = await self.get_active_college(target_college_id)
 
         if user.role == "SUPER_ADMIN":
+            return college
+
+        if require_membership:
+            if not await self.membership_repo.user_belongs_to_college(
+                user.id, target_college_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cross-tenant access denied: You are not a member of this college.",
+                )
             return college
 
         if user.role == "COLLEGE_ADMIN":
