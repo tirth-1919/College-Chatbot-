@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from app.api.v1.auth import login_user
 from app.dependencies.auth import get_current_user
@@ -154,8 +155,21 @@ async def test_login_api_response_does_not_include_password_hash(caplog):
         patch("app.services.auth_service.set_rls_context", new=AsyncMock()),
         patch("app.api.v1.auth.AuthService", return_value=auth_service),
     ):
+        request = Request(
+            {
+                "type": "http",
+                "headers": [],
+                "method": "POST",
+                "path": "/api/v1/auth/login",
+                "query_string": b"",
+                "server": ("test", 80),
+                "client": ("test", 1234),
+                "scheme": "http",
+            }
+        )
         api_response = await login_user(
             LoginRequest(email=account.email, password=password),
+            request=request,
             session=AsyncMock(),
         )
 

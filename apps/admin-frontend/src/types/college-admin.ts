@@ -100,6 +100,7 @@ export interface CollegeDashboardStats {
   last_website_verification_at?: string | null;
   total_documents: number;
   pending_reviews: number;
+  approved_chunks: number;
   published_chunks: number;
   failed_chunks: number;
   total_queries: number;

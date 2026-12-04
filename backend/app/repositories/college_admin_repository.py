@@ -157,6 +157,10 @@ class CollegeAdminRepository:
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status == "FAILED",
             ).scalar_subquery().label("failed_chunks"),
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "APPROVED",
+            ).scalar_subquery().label("approved_chunks"),
         )
         res = await self.session.execute(stmt)
         row = res.fetchone()
@@ -174,6 +178,7 @@ class CollegeAdminRepository:
         open_tickets_count = (row[10] if row else 0) or 0
         stale_knowledge_chunks_count = (row[11] if row else 0) or 0
         failed_chunks = (row[12] if row else 0) or 0
+        approved_chunks = (row[13] if row else 0) or 0
 
         return {
             "total_website_sources": total_website_sources,
@@ -190,6 +195,7 @@ class CollegeAdminRepository:
             "open_tickets_count": open_tickets_count,
             "stale_knowledge_chunks_count": stale_knowledge_chunks_count,
             "failed_chunks": failed_chunks,
+            "approved_chunks": approved_chunks,
         }
 
     # ==========================================================================

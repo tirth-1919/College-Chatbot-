@@ -67,17 +67,24 @@ async def test_upload_pdf_document_success():
 # Test 2: upload_pdf_document — storage upload fails → no DB record (rollback)
 @pytest.mark.asyncio
 async def test_upload_pdf_document_storage_failure_no_db_record():
-    """Verify that a storage upload failure does not create a DB record (transaction rollback)."""
+    """Verify storage failure happens before the document row is added."""
     from app.services.document_service import document_service
     from app.services.storage_service import document_storage_service
 
     college_id = uuid.uuid4()
     user_id = uuid.uuid4()
     valid_pdf = _valid_pdf_bytes()
+    mock_session = AsyncMock()
+    query_result = MagicMock()
+    query_result.scalar_one_or_none.return_value = None
+    mock_session.execute = AsyncMock(return_value=query_result)
+    mock_context = AsyncMock()
+    mock_context.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_context.__aexit__ = AsyncMock(return_value=False)
 
     with (
         patch.object(document_storage_service, "upload_file", side_effect=RuntimeError("Storage unavailable")),
-        patch.object(type(document_storage_service), "is_supabase_configured", property(lambda self: True)),
+        patch("app.services.document_service.tenant_session", return_value=mock_context),
     ):
         with pytest.raises(RuntimeError) as exc:
             await document_service.register_and_upload(
@@ -87,6 +94,8 @@ async def test_upload_pdf_document_storage_failure_no_db_record():
                 original_filename="test.pdf",
             )
         assert "Storage unavailable" in str(exc.value)
+        mock_session.add.assert_not_called()
+        mock_session.flush.assert_not_awaited()
 
 
 # Test 3: upload_pdf_document — DB commit fails → uploaded storage object is deleted

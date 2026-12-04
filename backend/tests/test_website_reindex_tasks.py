@@ -200,6 +200,7 @@ async def test_dashboard_stats_include_stale_pages_and_latest_verification():
         1,
         3,
         2,
+        4,
     )
     session = SimpleNamespace(execute=AsyncMock(return_value=result))
 
@@ -209,6 +210,7 @@ async def test_dashboard_stats_include_stale_pages_and_latest_verification():
     assert stats["stale_knowledge_chunks_count"] == 3
     assert stats["published_chunks"] == 6
     assert stats["failed_chunks"] == 2
+    assert stats["approved_chunks"] == 4
     assert stats["last_website_verification_at"] == verified_at
     statement = session.execute.await_args.args[0]
     query = str(statement)
@@ -218,4 +220,5 @@ async def test_dashboard_stats_include_stale_pages_and_latest_verification():
     assert "STALE" in statement.compile().params.values()
     assert "PUBLISHED" in statement.compile().params.values()
     assert "FAILED" in statement.compile().params.values()
+    assert "APPROVED" in statement.compile().params.values()
 

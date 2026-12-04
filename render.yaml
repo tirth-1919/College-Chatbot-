@@ -3,21 +3,23 @@ services:
     name: college-chatbot-api
     runtime: docker
     plan: free
+    branch: main
     dockerfilePath: backend/Dockerfile
     dockerContext: backend
     healthCheckPath: /api/v1/health/ready
     numInstances: 1
-    autoDeployTrigger: "off"
+    autoDeployTrigger: checksPass
     envVars:
       - fromGroup: college-chatbot-backend
 
   - type: web
     name: college-chatbot-user
     runtime: static
+    branch: main
     rootDir: apps/user-frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: out
-    autoDeployTrigger: "off"
+    autoDeployTrigger: checksPass
     envVars:
       - key: NEXT_OUTPUT
         value: export
@@ -33,10 +35,11 @@ services:
   - type: web
     name: college-chatbot-admin
     runtime: static
+    branch: main
     rootDir: apps/admin-frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: out
-    autoDeployTrigger: "off"
+    autoDeployTrigger: checksPass
     envVars:
       - key: NEXT_OUTPUT
         value: export

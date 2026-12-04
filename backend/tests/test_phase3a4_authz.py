@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from pydantic import SecretStr
+from starlette.requests import Request
 
 from app.api.v1.auth import accept_administrator_invitation
 from app.api.v1.chat import _assert_session_ownership
@@ -101,9 +102,22 @@ async def test_invitation_acceptance_requires_password_for_new_accounts():
         "invitation_token": "synthetic-invitation-token",
         "full_name": "New User",
     })
+    http_request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/accept-invitation",
+            "headers": [],
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("127.0.0.1", 1234),
+            "scheme": "http",
+        }
+    )
     with pytest.raises(HTTPException) as exc:
         await accept_administrator_invitation(
             request,
+            request=http_request,
             current_user=None,
             session=AsyncMock(),
         )

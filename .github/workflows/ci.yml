@@ -5,32 +5,28 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   backend-qa:
-    name: Backend Security, Lint & Unit Tests
+    name: Backend tests, security, and compilation
     runs-on: ubuntu-latest
-
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
 
       - name: Install System Dependencies
         run: |
@@ -40,25 +36,119 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pip install pytest pytest-asyncio pytest-cov flake8 bandit
+          python -m pip install -r backend/requirements.txt bandit pip-audit
 
-      - name: Security Vulnerability Scan (Bandit)
+      - name: Start Isolated PostgreSQL and Redis
         run: |
-          bandit -r backend/app -ll -ii || true
+          docker compose -f docker-compose.test.yml up --detach
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.test.yml exec -T supabase-test-db pg_isready -U postgres -d postgres; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "The isolated test PostgreSQL service did not become ready."
+              exit 1
+            fi
+            sleep 2
+          done
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.test.yml exec -T test-redis redis-cli ping | grep -q PONG; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "The isolated test Redis service did not become ready."
+              exit 1
+            fi
+            sleep 2
+          done
 
-      - name: Run Backend Pytest Suite
+      - name: Create Isolated Test Configuration
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+          from pathlib import Path
+
+          signing_key = secrets.token_hex(32)
+          jwt_secret = secrets.token_hex(32)
+          print(f"::add-mask::{signing_key}")
+          print(f"::add-mask::{jwt_secret}")
+          Path(".env.test.local").write_text(
+              "\n".join(
+                  (
+                      "ENVIRONMENT=test",
+                      "AI_PROVIDER_CALLS_ENABLED=false",
+                      "DATABASE_URL=postgresql+asyncpg://postgres:DISPOSABLE_LOCAL_DEV_PASSWORD@127.0.0.1:54322/postgres",
+                      "DATABASE_APP_ROLE_URL=postgresql+asyncpg://college_app_user:DISPOSABLE_LOCAL_APP_PASSWORD@127.0.0.1:54322/postgres",
+                      "REDIS_URL=redis://127.0.0.1:63799/0",
+                      "CELERY_BROKER_URL=redis://127.0.0.1:63799/0",
+                      "CELERY_RESULT_BACKEND=redis://127.0.0.1:63799/1",
+                      "CELERY_WORKERS_ENABLED=false",
+                      f"JWT_SECRET_KEY={jwt_secret}",
+                      f"RLS_CONTEXT_SECRET={signing_key}",
+                      "",
+                  )
+              ),
+              encoding="utf-8",
+          )
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as github_env:
+              github_env.write(f"RLS_CONTEXT_SECRET={signing_key}\n")
+          PY
+
+      - name: Apply Migrations and Seed Disposable Test Data
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          from pathlib import Path
+
+          import asyncpg
+
+          admin_url = (
+              "postgresql://postgres:DISPOSABLE_LOCAL_DEV_PASSWORD"
+              "@127.0.0.1:54322/postgres"
+          )
+
+          async def initialize_test_database():
+              connection = await asyncpg.connect(admin_url)
+              try:
+                  for migration in sorted(Path("database/migrations").glob("*.sql")):
+                      await connection.execute(migration.read_text(encoding="utf-8"))
+                      print(f"Applied isolated migration: {migration.name}")
+
+                  await connection.execute(
+                      """
+                      INSERT INTO auth_private.rls_context_keys (key_id, secret, is_active)
+                      VALUES ($1, decode($2, 'hex'), TRUE)
+                      """,
+                      "github-actions-test",
+                      os.environ["RLS_CONTEXT_SECRET"],
+                  )
+                  seed = Path("database/seed/development_seed.sql")
+                  await connection.execute(seed.read_text(encoding="utf-8"))
+                  print("Initialized disposable AIT/RCTI fixtures.")
+              finally:
+                  await connection.close()
+
+          asyncio.run(initialize_test_database())
+          PY
+
+      - name: Run Backend Tests
         env:
           PYTHONPATH: backend
-          DATABASE_URL: sqlite+aiosqlite:///:memory:
-          REDIS_URL: redis://localhost:6379/0
-          JWT_SECRET_KEY: test-ci-secret-key-01234567890123456789012345678901
-          ENVIRONMENT: test
-        run: |
-          pytest backend/tests -v --maxfail=1
+        run: python -m pytest backend/tests -v --maxfail=1
 
-  frontend-qa:
-    name: Next.js Frontends Lint & Build Validation
+      - name: Run Bandit
+        run: bandit -r backend/app -ll -ii
+
+      - name: Audit Python Dependencies
+        run: pip-audit -r backend/requirements.txt
+
+      - name: Compile Python Sources
+        run: python -m compileall -q backend
+
+  user-frontend-qa:
+    name: User frontend tests, audit, and production build
     runs-on: ubuntu-latest
 
     steps:
@@ -69,27 +159,80 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: "npm"
-          cache-dependency-path: |
-            apps/user-frontend/package.json
-            apps/admin-frontend/package.json
+          cache: npm
+          cache-dependency-path: apps/user-frontend/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: apps/user-frontend
+        run: npm ci
+
+      - name: Run User Frontend Tests
+        working-directory: apps/user-frontend
+        run: npm test
+
+      - name: Audit User Frontend Dependencies
+        working-directory: apps/user-frontend
+        run: npm audit --audit-level=high
 
       - name: Build User Frontend
         working-directory: apps/user-frontend
-        run: |
-          npm ci || npm install
-          npm run build
+        run: npm run build
+
+  admin-frontend-qa:
+    name: Admin frontend tests, audit, and production build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/admin-frontend/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: apps/admin-frontend
+        run: npm ci
+
+      - name: Run Admin Frontend Tests
+        working-directory: apps/admin-frontend
+        run: npm test
+
+      - name: Audit Admin Frontend Dependencies
+        working-directory: apps/admin-frontend
+        run: npm audit --audit-level=high
 
       - name: Build Admin Frontend
         working-directory: apps/admin-frontend
+        run: npm run build
+
+  diff-check:
+    name: Git diff whitespace check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Changed Lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          npm ci || npm install
-          npm run build
+          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git diff --check "$BASE_SHA...$GITHUB_SHA"
+          else
+            git diff --check "$GITHUB_SHA^" "$GITHUB_SHA"
+          fi
 
   docker-lint-build:
     name: Docker Image Build Validation
     runs-on: ubuntu-latest
-    needs: [backend-qa, frontend-qa]
+    needs: [backend-qa, user-frontend-qa, admin-frontend-qa, diff-check]
 
     steps:
       - name: Checkout Repository
@@ -118,4 +261,3 @@ jobs:
           context: ./apps/admin-frontend
           push: false
           tags: college-chatbot-admin-frontend:test
-

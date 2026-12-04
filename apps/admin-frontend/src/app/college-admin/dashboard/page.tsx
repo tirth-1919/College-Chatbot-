@@ -251,7 +251,7 @@ export default function CollegeAdminDashboardPage() {
         />
 
         <DashboardCard
-          title="Pending Reviews"
+          title="Pending Chunks"
           value={stats.pending_reviews}
           subtitle="Awaiting staff approval"
           trend={stats.pending_reviews > 0 ? "Action Required" : "Up to date"}
@@ -259,6 +259,15 @@ export default function CollegeAdminDashboardPage() {
           icon={<CheckSquare className="h-5 w-5" />}
           iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
           href="/college-admin/reviews"
+        />
+
+        <DashboardCard
+          title="Approved Chunks"
+          value={stats.approved_chunks}
+          subtitle="Approved and ready for publication"
+          icon={<CheckSquare className="h-5 w-5" />}
+          iconColor="text-[#10B981] bg-[#10B981]/10"
+          href="/college-admin/knowledge"
         />
 
         <DashboardCard

@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.requests import Request
 
 from app.api.v1.auth import accept_administrator_invitation
 from app.core.config import settings
@@ -68,6 +69,18 @@ async def test_accept_invitation_rejects_cross_college_signed_in_admin():
         invitation_token="rcti-token",
         full_name="AIT Admin",
     )
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/accept-invitation",
+            "headers": [],
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("127.0.0.1", 1234),
+            "scheme": "http",
+        }
+    )
 
     with (
         patch.object(
@@ -85,6 +98,7 @@ async def test_accept_invitation_rejects_cross_college_signed_in_admin():
         with pytest.raises(HTTPException) as exc:
             await accept_administrator_invitation(
                 req,
+                request=request,
                 current_user=signed_in_user,
                 session=AsyncMock(),
             )

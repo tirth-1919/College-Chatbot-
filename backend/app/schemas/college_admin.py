@@ -665,6 +665,7 @@ class CollegeDashboardStats(BaseModel):
     last_website_verification_at: Optional[datetime] = None
     total_documents: int
     pending_reviews: int
+    approved_chunks: int
     published_chunks: int
     failed_chunks: int
     total_queries: int
