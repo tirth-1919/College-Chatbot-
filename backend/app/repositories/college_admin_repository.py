@@ -137,7 +137,7 @@ class CollegeAdminRepository:
             ).scalar_subquery().label("pending_reviews"),
             select(func.count(KnowledgeChunk.id)).where(
                 KnowledgeChunk.college_id == college_id,
-                KnowledgeChunk.status.in_(["PUBLISHED", "APPROVED"]),
+                KnowledgeChunk.status == "PUBLISHED",
             ).scalar_subquery().label("published_chunks"),
             select(func.count(ChatMessage.id)).join(ChatSession, ChatMessage.session_id == ChatSession.id).where(
                 ChatSession.college_id == college_id,
@@ -153,6 +153,10 @@ class CollegeAdminRepository:
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status == "STALE",
             ).scalar_subquery().label("stale_knowledge_chunks_count"),
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "FAILED",
+            ).scalar_subquery().label("failed_chunks"),
         )
         res = await self.session.execute(stmt)
         row = res.fetchone()
@@ -169,6 +173,7 @@ class CollegeAdminRepository:
         avg_rating = round(float((row[9] if row else 4.8) or 4.8), 1)
         open_tickets_count = (row[10] if row else 0) or 0
         stale_knowledge_chunks_count = (row[11] if row else 0) or 0
+        failed_chunks = (row[12] if row else 0) or 0
 
         return {
             "total_website_sources": total_website_sources,
@@ -184,6 +189,7 @@ class CollegeAdminRepository:
             "satisfaction_score": avg_rating,
             "open_tickets_count": open_tickets_count,
             "stale_knowledge_chunks_count": stale_knowledge_chunks_count,
+            "failed_chunks": failed_chunks,
         }
 
     # ==========================================================================

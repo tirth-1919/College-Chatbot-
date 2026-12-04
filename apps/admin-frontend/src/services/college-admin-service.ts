@@ -34,7 +34,9 @@ export const collegeAdminService = {
   },
 
   async getDashboard() {
-    return adminApiRequest<CollegeAdminDashboard>("/college-admin/dashboard");
+    return adminApiRequest<CollegeAdminDashboard>("/college-admin/dashboard", {
+      forceFresh: true,
+    });
   },
 
   // 2. Institutional Profile
@@ -87,7 +89,9 @@ export const collegeAdminService = {
 
   // 3. Website Sources
   async getWebsites() {
-    return adminApiRequest<WebsiteSource[]>("/college-admin/websites");
+    return adminApiRequest<WebsiteSource[]>("/college-admin/websites", {
+      forceFresh: true,
+    });
   },
 
   async createWebsite(data: {
@@ -143,22 +147,30 @@ export const collegeAdminService = {
 
   async getCrawlJobs(sourceId?: string) {
     const qs = sourceId ? `?source_id=${sourceId}` : "";
-    return adminApiRequest<CrawlJob[]>(`/college-admin/crawler/jobs${qs}`);
+    return adminApiRequest<CrawlJob[]>(`/college-admin/crawler/jobs${qs}`, {
+      forceFresh: true,
+    });
   },
 
   async getCrawlEvents(jobId: string) {
-    return adminApiRequest<CrawlEvent[]>(`/college-admin/crawler/jobs/${jobId}/events`);
+    return adminApiRequest<CrawlEvent[]>(`/college-admin/crawler/jobs/${jobId}/events`, {
+      forceFresh: true,
+    });
   },
 
   async getCrawledPages(sourceId?: string) {
     const qs = sourceId ? `?source_id=${sourceId}` : "";
-    return adminApiRequest<WebsitePage[]>(`/college-admin/crawler/pages${qs}`);
+    return adminApiRequest<WebsitePage[]>(`/college-admin/crawler/pages${qs}`, {
+      forceFresh: true,
+    });
   },
 
   // 5. Document Management & OCR Engine
   async getDocuments(statusFilter?: string) {
     const qs = statusFilter ? `?status_filter=${statusFilter}` : "";
-    return adminApiRequest<DocumentDetail[]>(`/college-admin/documents${qs}`);
+    return adminApiRequest<DocumentDetail[]>(`/college-admin/documents${qs}`, {
+      forceFresh: true,
+    });
   },
 
   /**
@@ -214,15 +226,21 @@ export const collegeAdminService = {
   },
 
   async getDocument(documentId: string) {
-    return adminApiRequest<DocumentDetail>(`/college-admin/documents/${documentId}`);
+    return adminApiRequest<DocumentDetail>(`/college-admin/documents/${documentId}`, {
+      forceFresh: true,
+    });
   },
 
   async getDocumentPages(documentId: string) {
-    return adminApiRequest<DocumentPage[]>(`/college-admin/documents/${documentId}/pages`);
+    return adminApiRequest<DocumentPage[]>(`/college-admin/documents/${documentId}/pages`, {
+      forceFresh: true,
+    });
   },
 
   async getDocumentStatus(documentId: string) {
-    return adminApiRequest<DocumentStatus>(`/college-admin/documents/${documentId}/status`);
+    return adminApiRequest<DocumentStatus>(`/college-admin/documents/${documentId}/status`, {
+      forceFresh: true,
+    });
   },
 
   async getDocumentDownloadUrl(documentId: string) {
@@ -268,7 +286,9 @@ export const collegeAdminService = {
     if (params?.offset) searchParams.append("offset", params.offset.toString());
 
     const qs = searchParams.toString() ? `?${searchParams.toString()}` : "";
-    return adminApiRequest<KnowledgeChunk[]>(`/college-admin/knowledge${qs}`);
+    return adminApiRequest<KnowledgeChunk[]>(`/college-admin/knowledge${qs}`, {
+      forceFresh: true,
+    });
   },
 
   async getPendingReviews() {

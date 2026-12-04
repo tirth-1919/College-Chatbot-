@@ -294,6 +294,7 @@ async def test_chat_optional_auth_does_not_downgrade_invalid_bearer_to_anonymous
     ):
         request = MagicMock()
         request.headers.get.return_value = None
+        request.cookies.get.return_value = None
         assert await get_optional_chat_user(request, None, AsyncMock()) is None
 
         request.headers.get.return_value = "Bearer invalid"
@@ -308,9 +309,42 @@ async def test_chat_optional_auth_does_not_downgrade_invalid_bearer_to_anonymous
 
 
 @pytest.mark.asyncio
+async def test_chat_optional_auth_resolves_http_only_access_cookie():
+    request = MagicMock()
+    request.headers.get.return_value = None
+    request.cookies.get.return_value = "cookie-session"
+    session = AsyncMock()
+    user = make_user(uuid.uuid4())
+    resolver = AsyncMock(return_value=user)
+
+    with patch("app.api.v1.chat.get_current_user", new=resolver):
+        resolved = await get_optional_chat_user(request, None, session)
+
+    assert resolved is user
+    resolver.assert_awaited_once_with(None, session, request)
+
+
+@pytest.mark.asyncio
+async def test_chat_optional_auth_rejects_invalid_access_cookie():
+    request = MagicMock()
+    request.headers.get.return_value = None
+    request.cookies.get.return_value = "expired-cookie"
+    resolver = AsyncMock(
+        side_effect=HTTPException(status_code=401, detail="Invalid access token.")
+    )
+
+    with patch("app.api.v1.chat.get_current_user", new=resolver):
+        with pytest.raises(HTTPException) as exc_info:
+            await get_optional_chat_user(request, None, AsyncMock())
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_chat_optional_auth_rejects_non_bearer_authorization_header():
     request = MagicMock()
     request.headers.get.return_value = "Basic invalid"
+    request.cookies.get.return_value = None
     with pytest.raises(HTTPException) as exc_info:
         await get_optional_chat_user(request, None, AsyncMock())
 
@@ -415,6 +449,50 @@ async def test_anonymous_session_creation_sets_tenant_and_visitor_context_before
     assert created.visitor_token_hash == hashlib.sha256(
         visitor_token.encode("utf-8")
     ).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_authenticated_session_creation_uses_user_and_validated_tenant_context():
+    college_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
+    user = make_user(uuid.uuid4())
+    request = MagicMock()
+    request.headers.get.return_value = str(college_id)
+    req = CreateSessionRequest(college_id=college_id)
+    session = AsyncMock()
+    persisted = []
+
+    async def persist_chat_session(chat_session):
+        now = datetime.now(timezone.utc)
+        chat_session.created_at = now
+        chat_session.updated_at = now
+        persisted.append(chat_session)
+        return chat_session
+
+    with (
+        patch(
+            "app.api.v1.chat.TenantService.validate_user_access_to_college",
+            new=AsyncMock(return_value=SimpleNamespace(id=college_id)),
+        ),
+        patch("app.api.v1.chat.set_rls_context", new_callable=AsyncMock) as set_rls,
+        patch("app.api.v1.chat.set_chat_visitor_token", new_callable=AsyncMock) as set_visitor,
+        patch(
+            "app.api.v1.chat.ChatRepository.create_session",
+            new=AsyncMock(side_effect=persist_chat_session),
+        ),
+    ):
+        response = await create_chat_session(req, request, user, session)
+
+    assert response.data.user_id == user.id
+    assert response.data.visitor_token is None
+    assert persisted[0].user_id == user.id
+    assert persisted[0].college_id == college_id
+    set_rls.assert_awaited_once_with(
+        session,
+        college_id=college_id,
+        user_id=user.id,
+        is_super_admin=False,
+    )
+    set_visitor.assert_awaited_once_with(session, None)
 
 
 @pytest.mark.asyncio

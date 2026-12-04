@@ -32,7 +32,12 @@ export default function RegisterPage() {
       return;
     }
 
-    if (confirmPassword && password !== confirmPassword) {
+    if (!confirmPassword) {
+      setError("Please confirm your password.");
+      return;
+    }
+
+    if (password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
@@ -109,10 +114,12 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#A1A1AA] mb-1.5">Email Address *</label>
+            <label htmlFor="register-email" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">Email Address *</label>
             <div className="relative">
               <Mail className="absolute left-3.5 top-3 h-4 w-4 text-[#A1A1AA]" />
               <input
+                id="register-email"
+                name="email"
                 type="email"
                 required
                 value={email}
@@ -124,19 +131,36 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#A1A1AA] mb-1.5">Password *</label>
+            <label htmlFor="register-password" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">Password *</label>
             <div className="relative">
               <Lock className="absolute left-3.5 top-3 h-4 w-4 text-[#A1A1AA]" />
               <input
+                id="register-password"
+                name="password"
                 type="password"
                 required
                 minLength={8}
                 value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (!confirmPassword) setConfirmPassword(e.target.value);
-                }}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 8 characters"
+                className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-[#F5F5F5] placeholder-[#A1A1AA]/50 text-xs focus:outline-none focus:border-[#6366F1] transition"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="register-confirm-password" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">Confirm Password *</label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-3 h-4 w-4 text-[#A1A1AA]" />
+              <input
+                id="register-confirm-password"
+                name="confirm_password"
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter your password"
                 className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-[#F5F5F5] placeholder-[#A1A1AA]/50 text-xs focus:outline-none focus:border-[#6366F1] transition"
               />
             </div>

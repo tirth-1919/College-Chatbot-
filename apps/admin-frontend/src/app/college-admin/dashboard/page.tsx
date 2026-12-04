@@ -29,15 +29,19 @@ export default function CollegeAdminDashboardPage() {
   const [data, setData] = useState<CollegeAdminDashboard | null>(initialData);
   const [isLoading, setIsLoading] = useState(!initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchDashboard = async () => {
+    setLoadError(null);
     try {
       const res = await collegeAdminService.getDashboard();
       if (res.success && res.data) {
         setData(res.data);
+      } else {
+        setLoadError(res.error || "Unable to load the college dashboard.");
       }
     } catch (err) {
-      console.error("Failed to load college dashboard:", err);
+      setLoadError(err instanceof Error ? err.message : "Unable to load the college dashboard.");
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -64,28 +68,28 @@ export default function CollegeAdminDashboardPage() {
     );
   }
 
+  if (!data) {
+    return (
+      <div role="alert" className="max-w-3xl mx-auto mt-10 p-4 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-sm text-[#FCA5A5]">
+        <p>{loadError || "Dashboard data is unavailable."}</p>
+        <button onClick={handleRefresh} className="mt-3 underline">Retry</button>
+      </div>
+    );
+  }
+
   const college = data?.college;
-  const stats = data?.stats || {
-    total_website_sources: 0,
-    total_crawled_pages: 0,
-    stale_pages_count: 0,
-    last_website_verification_at: null,
-    total_documents: 0,
-    pending_reviews: 0,
-    published_chunks: 0,
-    total_queries: 0,
-    recent_crawls_count: 0,
-    recent_documents_count: 0,
-    satisfaction_score: 4.8,
-    open_tickets_count: 0,
-    stale_knowledge_chunks_count: 0,
-  };
+  const stats = data.stats;
   const stalePagesCount = stats.stale_pages_count ?? 0;
   const staleKnowledgeCount = stats.stale_knowledge_chunks_count ?? 0;
   const lastWebsiteVerificationAt = stats.last_website_verification_at ?? null;
 
   return (
     <div className="max-w-7xl mx-auto space-y-8">
+      {loadError && (
+        <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+          Dashboard refresh failed: {loadError}
+        </div>
+      )}
       {/* Institutional Banner */}
       <div className="p-6 md:p-8 rounded-2xl border border-[#2A2A30] bg-gradient-to-r from-[#111114] to-[#18181B] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -260,9 +264,18 @@ export default function CollegeAdminDashboardPage() {
         <DashboardCard
           title="Published Chunks"
           value={stats.published_chunks}
-          subtitle="Live searchable facts"
+          subtitle="Published, live searchable facts"
           icon={<Database className="h-5 w-5" />}
           iconColor="text-[#8B5CF6] bg-[#8B5CF6]/10"
+          href="/college-admin/knowledge"
+        />
+
+        <DashboardCard
+          title="Failed Chunks"
+          value={stats.failed_chunks}
+          subtitle="Chunks needing processing review"
+          icon={<AlertTriangle className="h-5 w-5" />}
+          iconColor="text-[#EF4444] bg-[#EF4444]/10"
           href="/college-admin/knowledge"
         />
 

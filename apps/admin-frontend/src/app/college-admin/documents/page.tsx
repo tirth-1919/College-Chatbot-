@@ -31,6 +31,7 @@ import {
 export default function DocumentManagementPage() {
   const [documents, setDocuments] = useState<DocumentDetail[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL");
 
   // Upload modal state
@@ -64,13 +65,16 @@ export default function DocumentManagementPage() {
 
   const fetchDocuments = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await collegeAdminService.getDocuments(statusFilter === "ALL" ? undefined : statusFilter);
       if (res.success && res.data) {
         setDocuments(res.data);
+      } else {
+        setLoadError(res.error || "Unable to load institutional documents.");
       }
     } catch (err) {
-      console.error("Failed to load documents:", err);
+      setLoadError(err instanceof Error ? err.message : "Unable to load institutional documents.");
     } finally {
       setIsLoading(false);
     }
@@ -414,6 +418,12 @@ export default function DocumentManagementPage() {
           </p>
         </div>
 
+        {loadError && (
+          <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+            Document data could not be loaded: {loadError}
+          </div>
+        )}
+
         <div className="flex items-center gap-3">
           <button
             onClick={fetchDocuments}
@@ -456,8 +466,8 @@ export default function DocumentManagementPage() {
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#2A2A30] pb-2 text-xs">
-        {["ALL", "PENDING_REVIEW", "PROCESSING", "COMPLETED", "FAILED"].map((tab) => (
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#2A2A30] pb-2 text-xs">
+        {["ALL", "UPLOADED", "VALIDATING", "QUEUED", "PROCESSING", "INDEXING", "OCR_PROCESSING", "EXTRACTED", "PENDING_REVIEW", "COMPLETED", "FAILED", "REPROCESSING", "DELETED"].map((tab) => (
           <button
             key={tab}
             onClick={() => setStatusFilter(tab)}

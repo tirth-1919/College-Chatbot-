@@ -63,6 +63,70 @@ async def test_list_sessions_selects_archived_view():
 
 
 @pytest.mark.asyncio
+async def test_list_sessions_returns_user_owned_sessions_in_repository_order():
+    user = _user()
+    college_id = uuid.uuid4()
+    sessions = [_session(user.id, None), _session(user.id, None)]
+    for chat_session in sessions:
+        chat_session.college_id = college_id
+    repo = SimpleNamespace(list_user_sessions=AsyncMock(return_value=sessions))
+
+    with (
+        patch.object(chat_api, "_requested_college_id", return_value=college_id),
+        patch.object(chat_api, "_set_chat_context", new_callable=AsyncMock),
+        patch.object(chat_api, "ChatRepository", return_value=repo),
+    ):
+        response = await chat_api.list_chat_sessions(
+            MagicMock(), college_id, False, user, AsyncMock()
+        )
+
+    repo.list_user_sessions.assert_awaited_once_with(
+        user.id, college_id=college_id, archived_only=False
+    )
+    assert [item.id for item in response.data] == [item.id for item in sessions]
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_returns_empty_history_for_authenticated_user():
+    user = _user()
+    college_id = uuid.uuid4()
+    repo = SimpleNamespace(list_user_sessions=AsyncMock(return_value=[]))
+
+    with (
+        patch.object(chat_api, "_requested_college_id", return_value=college_id),
+        patch.object(chat_api, "_set_chat_context", new_callable=AsyncMock),
+        patch.object(chat_api, "ChatRepository", return_value=repo),
+    ):
+        response = await chat_api.list_chat_sessions(
+            MagicMock(), college_id, False, user, AsyncMock()
+        )
+
+    assert response.success is True
+    assert response.data == []
+
+
+@pytest.mark.asyncio
+async def test_list_user_sessions_query_filters_owner_tenant_and_orders_recent_first():
+    database = AsyncMock(spec=AsyncSession)
+    database.execute.return_value = SimpleNamespace(
+        scalars=MagicMock(return_value=SimpleNamespace(all=MagicMock(return_value=[])))
+    )
+    repository = ChatRepository(database)
+    user_id = uuid.uuid4()
+    college_id = uuid.uuid4()
+
+    await repository.list_user_sessions(user_id, college_id=college_id)
+
+    statement = str(
+        database.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+    )
+    assert "chat_sessions.user_id =" in statement
+    assert "chat_sessions.college_id =" in statement
+    assert "chat_sessions.archived_at IS NULL" in statement
+    assert "ORDER BY chat_sessions.updated_at DESC" in statement
+
+
+@pytest.mark.asyncio
 async def test_restore_clears_archive_state_without_deleting_messages():
     user = _user()
     chat_session = _session(user.id, datetime.now(timezone.utc) - timedelta(days=100))

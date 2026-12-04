@@ -32,6 +32,7 @@ export default function CrawlerManagementPage() {
   const [events, setEvents] = useState<CrawlEvent[]>([]);
   const [pages, setPages] = useState<WebsitePage[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [selectedPage, setSelectedPage] = useState<WebsitePage | null>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
@@ -84,6 +85,10 @@ export default function CrawlerManagementPage() {
         collegeAdminService.getCrawlJobs(),
         collegeAdminService.getCrawledPages(),
       ]);
+      const failures = [sourcesRes, jobsRes, pagesRes]
+        .filter((result) => !result.success)
+        .map((result) => result.error || "An admin data request failed.");
+      setLoadError(failures.length ? failures.join(" ") : null);
 
       if (sourcesRes.success && sourcesRes.data) {
         setSources(sourcesRes.data);
@@ -105,7 +110,7 @@ export default function CrawlerManagementPage() {
         setPages(pagesRes.data);
       }
     } catch (err) {
-      console.error("Failed to load crawler console:", err);
+      setLoadError(err instanceof Error ? err.message : "Unable to load crawler data.");
     } finally {
       setIsLoading(false);
     }
@@ -198,6 +203,12 @@ export default function CrawlerManagementPage() {
           </p>
         </div>
 
+        {loadError && (
+          <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+            Crawler data could not be fully loaded: {loadError}
+          </div>
+        )}
+
         <button
           onClick={fetchData}
           className="self-start sm:self-auto p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
@@ -255,7 +266,7 @@ export default function CrawlerManagementPage() {
             <p className="text-[11px] text-[#A1A1AA] mt-1">Live status for the latest {jobs.length} crawl jobs. Queued jobs begin progressing when a crawler worker picks them up.</p>
           </div>
           <div className="flex flex-wrap gap-2 text-[10px] font-mono">
-            {(["RUNNING", "PENDING", "COMPLETED", "FAILED"] as const).map((status) => (
+            {(["PENDING", "IN_PROGRESS", "RUNNING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"] as const).map((status) => (
               <span key={status} className="px-2 py-1 rounded-md bg-[#18181B] border border-[#2A2A30] text-[#A1A1AA]">
                 {status} {jobs.filter((job) => job.status === status).length}
               </span>

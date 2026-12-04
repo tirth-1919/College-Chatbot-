@@ -666,6 +666,7 @@ class CollegeDashboardStats(BaseModel):
     total_documents: int
     pending_reviews: int
     published_chunks: int
+    failed_chunks: int
     total_queries: int
     recent_crawls_count: int
     recent_documents_count: int

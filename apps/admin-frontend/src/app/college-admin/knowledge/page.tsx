@@ -42,28 +42,38 @@ const CATEGORIES = [
 export default function KnowledgeBaseExplorerPage() {
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [sourceTypeFilter, setSourceTypeFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
-  const fetchKnowledge = async () => {
+  const fetchKnowledge = async (append = false) => {
+    const requestOffset = append ? offset : 0;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const res = await collegeAdminService.getKnowledge({
         status: statusFilter === "ALL" ? undefined : statusFilter,
         source_type: sourceTypeFilter === "ALL" ? undefined : sourceTypeFilter,
         limit: 100,
+        offset: requestOffset,
       });
       if (res.success && res.data) {
         let items = res.data;
         if (categoryFilter !== "ALL") {
           items = items.filter((c) => (c.category || "OTHER") === categoryFilter);
         }
-        setChunks(items);
+        setChunks((previous) => append ? [...previous, ...items] : items);
+        setOffset(requestOffset + res.data.length);
+        setHasMore(res.data.length === 100);
+      } else {
+        setLoadError(res.error || "Unable to load knowledge chunks.");
       }
     } catch (err) {
-      console.error("Failed to load knowledge base:", err);
+      setLoadError(err instanceof Error ? err.message : "Unable to load knowledge chunks.");
     } finally {
       setIsLoading(false);
     }
@@ -227,7 +237,7 @@ export default function KnowledgeBaseExplorerPage() {
 
         <div className="flex items-center gap-3">
           <button
-            onClick={fetchKnowledge}
+            onClick={() => fetchKnowledge()}
             className="p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
             title="Refresh knowledge base"
           >
@@ -268,7 +278,7 @@ export default function KnowledgeBaseExplorerPage() {
       <div className="flex flex-wrap items-center gap-3 border-b border-[#2A2A30] pb-3 text-xs">
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-[#71717A]">Origin:</span>
-          {["ALL", "WEBSITE", "DOCUMENT", "ADMIN_STRUCTURED"].map((t) => (
+          {["ALL", "WEBSITE", "OFFICIAL_WEBSITE", "DOCUMENT", "PDF", "ADMIN_STRUCTURED"].map((t) => (
             <button
               key={t}
               onClick={() => setSourceTypeFilter(t)}
@@ -283,11 +293,17 @@ export default function KnowledgeBaseExplorerPage() {
           ))}
         </div>
 
+        {loadError && (
+          <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+            Knowledge data could not be loaded: {loadError}
+          </div>
+        )}
+
         <div className="h-4 w-px bg-[#2A2A30] mx-1 hidden sm:block" />
 
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-[#71717A]">Verification:</span>
-          {["ALL", "PUBLISHED", "APPROVED", "PENDING_REVIEW", "STALE", "REJECTED"].map((s) => (
+          {["ALL", "PROCESSING", "PENDING_REVIEW", "APPROVED", "PUBLISHED", "REJECTED", "STALE", "SUPERSEDED", "FAILED"].map((s) => (
             <button
               key={s}
               onClick={() => setStatusFilter(s)}
@@ -304,12 +320,27 @@ export default function KnowledgeBaseExplorerPage() {
       </div>
 
       {/* Data Table */}
+      <p className="text-[11px] text-[#71717A]" aria-live="polite">
+        Showing {chunks.length} matching knowledge chunks{hasMore ? " (more available)" : ""}
+      </p>
       <DataTable
         data={chunks}
         columns={columns}
         searchPlaceholder="Search knowledge text, category, or source..."
         emptyMessage="No knowledge chunks match the selected criteria."
       />
+      {hasMore && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => fetchKnowledge(true)}
+            disabled={isLoading}
+            className="px-4 py-2 rounded-lg border border-[#2A2A30] bg-[#18181B] text-xs text-[#D4D4D8] hover:bg-[#27272A] disabled:opacity-50"
+          >
+            {isLoading ? "Loading..." : "Load more knowledge chunks"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

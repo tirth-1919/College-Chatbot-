@@ -63,10 +63,14 @@ async def get_optional_chat_user(
     session: AsyncSession = Depends(get_db),
 ) -> Optional[User]:
     """Treat requests without credentials as anonymous, but never downgrade bad credentials."""
-    if not request.headers.get("Authorization"):
+    has_authorization = bool(request.headers.get("Authorization"))
+    has_access_cookie = bool(request.cookies.get("access_token"))
+    if not has_authorization and not has_access_cookie:
         return None
 
-    if not auth_credentials or not auth_credentials.credentials:
+    if has_authorization and (
+        not auth_credentials or not auth_credentials.credentials
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid chat access credentials.",
@@ -74,7 +78,7 @@ async def get_optional_chat_user(
         )
 
     try:
-        user = await get_current_user(auth_credentials, session)
+        user = await get_current_user(auth_credentials, session, request)
     except HTTPException as exc:
         if exc.status_code not in {
             status.HTTP_401_UNAUTHORIZED,

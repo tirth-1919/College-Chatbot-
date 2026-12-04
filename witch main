@@ -1,0 +1,29 @@
+warning: in the working copy of 'apps/admin-frontend/src/app/college-admin/crawler/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/admin-frontend/src/app/college-admin/dashboard/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/admin-frontend/src/app/college-admin/documents/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/admin-frontend/src/app/college-admin/knowledge/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/admin-frontend/src/services/college-admin-service.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/admin-frontend/src/types/college-admin.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/user-frontend/package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/user-frontend/package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/user-frontend/src/app/(auth)/register/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/api/v1/chat.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/repositories/college_admin_repository.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/app/schemas/college_admin.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/tests/test_chat_rls_and_telemetry.py', LF will be replaced by CRLF the next time Git touches it
+ .../src/app/college-admin/crawler/page.tsx         |   15 [32m+[m[31m-[m
+ .../src/app/college-admin/dashboard/page.tsx       |   47 [32m+[m[31m-[m
+ .../src/app/college-admin/documents/page.tsx       |   16 [32m+[m[31m-[m
+ .../src/app/college-admin/knowledge/page.tsx       |   43 [32m+[m[31m-[m
+ .../src/services/college-admin-service.ts          |   40 [32m+[m[31m-[m
+ apps/admin-frontend/src/types/college-admin.ts     |    3 [32m+[m[31m-[m
+ apps/user-frontend/package-lock.json               | 3465 [32m++++++++++++++++++[m[31m--[m
+ apps/user-frontend/package.json                    |   11 [32m+[m[31m-[m
+ .../user-frontend/src/app/(auth)/register/page.tsx |   38 [32m+[m[31m-[m
+ backend/app/api/v1/chat.py                         |   10 [32m+[m[31m-[m
+ .../app/repositories/college_admin_repository.py   |    8 [32m+[m[31m-[m
+ backend/app/schemas/college_admin.py               |    1 [32m+[m
+ backend/tests/test_chat_rls_and_telemetry.py       |   78 [32m+[m
+ backend/tests/test_session_archive.py              |   64 [32m+[m
+ backend/tests/test_website_reindex_tasks.py        |    5 [32m+[m
+ 15 files changed, 3473 insertions(+), 371 deletions(-)

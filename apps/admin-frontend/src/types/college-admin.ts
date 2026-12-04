@@ -101,6 +101,7 @@ export interface CollegeDashboardStats {
   total_documents: number;
   pending_reviews: number;
   published_chunks: number;
+  failed_chunks: number;
   total_queries: number;
   recent_crawls_count: number;
   recent_documents_count: number;
@@ -128,7 +129,7 @@ export interface CrawlJob {
   source_id: string;
   college_id: string;
   base_url?: string | null;
-  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED" | "CANCELLED";
+  status: "PENDING" | "IN_PROGRESS" | "RUNNING" | "COMPLETED" | "FAILED" | "PAUSED" | "CANCELLED";
   pages_discovered: number;
   pages_crawled: number;
   pages_failed: number;
