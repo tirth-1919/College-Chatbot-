@@ -227,6 +227,50 @@ async def test_fee_schedule_conflicting_with_verified_fact_returns_conflict():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected_fragment"),
+    [
+        ("BCA ni semester fee ketli chhe?", "તફાવત"),
+        ("BCA की सेमेस्टर फीस कितनी है?", "अंतर"),
+    ],
+)
+async def test_fee_schedule_conflict_is_explained_in_question_language(query, expected_fragment):
+    college_id = uuid.uuid4()
+    course = AcademicCourse(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        course_name="Bachelor of Computer Applications",
+        course_abbreviation="BCA",
+        course_category="UNDERGRADUATE",
+        active_status=True,
+        verification_status="APPROVED",
+    )
+    fee = AcademicFee(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        course_id=course.id,
+        semester_number=1,
+        fee_amount=16000,
+        currency="INR",
+        fee_type="SEMESTER",
+        verification_status="APPROVED",
+        student_category="ALL",
+        component_name="Tuition",
+    )
+    fact = _fact(college_id, "BCA Fee", "₹25,000 per semester")
+
+    answer = await answer_structured_question(
+        _Session(college_id, courses=[course], fees=[fee], facts=[fact]),
+        college_id,
+        query,
+    )
+
+    assert answer["is_verified"] is False
+    assert expected_fragment in answer["message_text"]
+    assert any(citation.get("fact_id") == str(fact.id) for citation in answer["source_citations"])
+
+
+@pytest.mark.asyncio
 async def test_conflicting_fee_facts_block_an_existing_fee_schedule():
     college_id = uuid.uuid4()
     course = AcademicCourse(
@@ -286,6 +330,18 @@ async def test_missing_course_fee_keeps_explicit_verified_amount_unavailable_wor
     assert answer["is_verified"] is False
     assert "can't provide a verified amount" in answer["message_text"]
     assert "not available" in answer["message_text"]
+
+
+@pytest.mark.asyncio
+async def test_missing_course_fee_without_period_avoids_repeating_fee():
+    college_id = uuid.uuid4()
+
+    answer = await answer_structured_question(
+        _Session(college_id), college_id, "What is the BCA fee?"
+    )
+
+    assert "amount for fee for BCA" in answer["message_text"]
+    assert "fee fee" not in answer["message_text"]
 
 
 @pytest.mark.asyncio

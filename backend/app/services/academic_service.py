@@ -197,6 +197,18 @@ def _fee_fact_matches_course(match: FactMatch, course: AcademicCourse | None) ->
     return _fee_fact_value_for_course(match, course) is not None
 
 
+def _fee_schedule_disagreement_message(course_name: str, language: str) -> str:
+    messages = {
+        "hi": f"{course_name} की स्वीकृत फीस जानकारी में अंतर है। लागू राशि के लिए कृपया कॉलेज से पुष्टि करें।",
+        "gu": f"{course_name} માટેની મંજૂર ફી માહિતીમાં તફાવત છે. લાગુ પડતી રકમ માટે કૃપા કરીને કોલેજ પાસેથી પુષ્ટિ કરો.",
+        "hinglish": f"{course_name} ki approved fee information mein antar hai. Applicable amount ke liye college se confirm karein.",
+    }
+    return messages.get(
+        language,
+        f"Approved fee records for {course_name} disagree. Please ask the college to verify the applicable amount.",
+    )
+
+
 def _fee_fact_response(
     matches: list[FactMatch],
     course_name: str,
@@ -481,7 +493,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                               **({"page_number": item.source_page} if item.source_page else {}),
                               **({"source_document_id": str(item.source_document)} if item.source_document else {})}
                              for item in fees]
-                return {"message_text": f"Approved fee schedule records for {course_label} disagree. Please ask the college to verify the applicable amount.",
+                return {"message_text": _fee_schedule_disagreement_message(course_label, language),
                         "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": citations}
 
             schedule_totals: dict[str, set[Decimal]] = {}
@@ -515,7 +527,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                         course,
                     )
                 )
-                return {"message_text": f"The approved fee schedule and approved structured fee facts for {course_label} disagree. Please ask the college to verify the applicable amount.",
+                return {"message_text": _fee_schedule_disagreement_message(course_label, language),
                         "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False,
                         "source_citations": citations}
 
@@ -569,16 +581,26 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
         if fee_type is None and course:
             return {"message_text": f"Which semester or fee type do you mean for {course.course_name}? I can only provide amounts listed in this college's verified fee catalogue.",
                     "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
-        requested = f"Semester {semester}" if semester else fee_type.title() if fee_type else "fee"
+        requested = f"Semester {semester}" if semester else fee_type.title() if fee_type else None
         no_fee_messages = {
-            "hi": f"कॉलेज के स्वीकृत रिकॉर्ड में {course_label} के लिए सत्यापित {requested} फीस उपलब्ध नहीं है।",
-            "gu": f"કોલેજના મંજૂર રેકોર્ડમાં {course_label} માટે ચકાસાયેલ {requested} ફી ઉપલબ્ધ નથી.",
-            "hinglish": f"College ke approved records mein {course_label} ke liye verified {requested} fee available nahi hai.",
+            "hi": (
+                f"कॉलेज के स्वीकृत रिकॉर्ड में {course_label} के लिए सत्यापित {requested} फीस उपलब्ध नहीं है।"
+                if requested else f"कॉलेज के स्वीकृत रिकॉर्ड में {course_label} के लिए सत्यापित फीस उपलब्ध नहीं है।"
+            ),
+            "gu": (
+                f"કોલેજના મંજૂર રેકોર્ડમાં {course_label} માટે ચકાસાયેલ {requested} ફી ઉપલબ્ધ નથી."
+                if requested else f"કોલેજના મંજૂર રેકોર્ડમાં {course_label} માટે ચકાસાયેલ ફી ઉપલબ્ધ નથી."
+            ),
+            "hinglish": (
+                f"College ke approved records mein {course_label} ke liye verified {requested} fee available nahi hai."
+                if requested else f"College ke approved records mein {course_label} ke liye verified fee available nahi hai."
+            ),
         }
+        requested_fee = f"{requested} fee" if requested else "fee"
         default_no_fee_message = (
-            f"I can't provide a verified amount for {requested} fee for {course_label}; it is not available in this college's approved records."
+            f"I can't provide a verified amount for {requested_fee} for {course_label}; it is not available in this college's approved records."
             if course is None
-            else f"I don't have a verified {requested} fee for {course_label} in this college's approved records."
+            else f"I don't have a verified {requested_fee} for {course_label} in this college's approved records."
         )
         return {"message_text": no_fee_messages.get(
                     language,
