@@ -183,7 +183,7 @@ async def test_conflicting_approved_fee_facts_are_not_arbitrarily_selected():
     )
 
     assert answer["is_verified"] is False
-    assert "conflict" in answer["message_text"].lower()
+    assert "disagree" in answer["message_text"].lower()
     assert {citation["fact_id"] for citation in answer["source_citations"]} == {
         str(fact.id) for fact in facts
     }
@@ -262,12 +262,17 @@ async def test_conflicting_fee_facts_block_an_existing_fee_schedule():
     )
 
     assert answer["is_verified"] is False
-    assert "conflict" in answer["message_text"].lower()
+    assert "disagree" in answer["message_text"].lower()
     assert "25,000" not in answer["message_text"]
     assert "28,000" not in answer["message_text"]
-    assert {citation["fact_id"] for citation in answer["source_citations"]} == {
+    assert {
+        citation["fact_id"]
+        for citation in answer["source_citations"]
+        if citation.get("fact_id")
+    } == {
         str(fact.id) for fact in facts
     }
+    assert any(citation["title"] == "College fee schedule" for citation in answer["source_citations"])
 
 
 @pytest.mark.asyncio
@@ -281,6 +286,37 @@ async def test_missing_course_fee_keeps_explicit_verified_amount_unavailable_wor
     assert answer["is_verified"] is False
     assert "can't provide a verified amount" in answer["message_text"]
     assert "not available" in answer["message_text"]
+
+
+@pytest.mark.asyncio
+async def test_same_fee_fact_key_with_different_periods_is_not_a_conflict():
+    college_id = uuid.uuid4()
+    course = AcademicCourse(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        course_name="Bachelor of Computer Applications",
+        course_abbreviation="BCA",
+        course_category="UNDERGRADUATE",
+        active_status=True,
+        verification_status="APPROVED",
+    )
+    facts = [
+        _fact(college_id, "BCA Fee", "BCA costs ₹25,000 per semester"),
+        _fact(college_id, "BCA Fee", "BCA costs ₹50,000 annually"),
+    ]
+
+    answer = await answer_structured_question(
+        _Session(college_id, courses=[course], facts=facts),
+        college_id,
+        "BCA annual fee",
+    )
+
+    assert answer["is_verified"] is True
+    assert "₹50,000.00" in answer["message_text"]
+    assert "₹25,000.00" not in answer["message_text"]
+    assert {citation["fact_id"] for citation in answer["source_citations"]} == {
+        str(fact.id) for fact in facts if "annually" in fact.fact_value
+    }
 
 
 @pytest.mark.asyncio

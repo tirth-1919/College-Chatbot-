@@ -154,9 +154,18 @@ def _is_fee_fact(match: FactMatch) -> bool:
     }) or "₹" in match.fact.fact_value or "INR" in match.fact.fact_value.upper()
 
 
+def _fee_fact_matches_course(match: FactMatch, course: AcademicCourse | None) -> bool:
+    if course is None:
+        return True
+    fact_text = _norm(f"{match.fact.fact_key} {match.fact.fact_value}")
+    return any(
+        alias and _norm(alias) in fact_text
+        for alias in (course.course_abbreviation, course.course_code, course.course_name)
+    )
+
+
 def _fee_fact_response(
     matches: list[FactMatch],
-    conflicts: list[list[FactMatch]],
     course_name: str,
     requested_type: str | None,
     requested_category: str | None = None,
@@ -173,30 +182,6 @@ def _fee_fact_response(
         for period, amount, currency in _fee_fact_amounts(match):
             if requested_type is None or period == requested_type:
                 parsed.append((match, period, amount, currency, category, year))
-    conflicted = [
-        match for group in conflicts for match in group
-        if (not requested_category or _fee_fact_scope(match)[0] == requested_category)
-        and (not requested_year or _fee_fact_scope(match)[1] == requested_year)
-        and any(
-            requested_type is None or item[0] == requested_type
-            for item in _fee_fact_amounts(match)
-        )
-    ]
-    if conflicted:
-        conflict_messages = {
-            "hi": f"{course_name} की सत्यापित फीस संबंधी जानकारी में विरोधाभास है। कृपया राशि पर भरोसा करने से पहले कॉलेज से पुष्टि करें।",
-            "gu": f"{course_name} માટેની ચકાસાયેલ ફી માહિતીમાં વિરોધાભાસ છે. રકમ માનતા પહેલાં કૃપા કરીને કોલેજ પાસેથી પુષ્ટિ કરો.",
-            "hinglish": f"{course_name} ki verified fee information mein conflict hai. Amount par rely karne se pehle college se confirm karein.",
-        }
-        return {
-            "message_text": conflict_messages.get(
-                language,
-                f"Approved fee records for {course_name} conflict. Please ask the college to verify the applicable amount before relying on a fee figure.",
-            ),
-            "answer_source_type": "NO_RELIABLE_INFORMATION",
-            "is_verified": False,
-            "source_citations": [match.citation() for match in conflicted],
-        }
     if not parsed:
         return None
 
@@ -428,24 +413,18 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                 AcademicFee.semester_number,
             )
             fees = (await db.execute(stmt)).scalars().all()
-        fact_retrieval = await retrieve_approved_facts(db, college_id, prompt)
+        retrieved_facts = await retrieve_approved_facts(db, college_id, prompt)
         fact_retrieval = FactRetrieval(
             matches=[
-                match for match in fact_retrieval.matches if _is_fee_fact(match)
+                match
+                for match in (
+                    retrieved_facts.matches
+                    + [match for group in retrieved_facts.conflicts for match in group]
+                )
+                if _is_fee_fact(match) and _fee_fact_matches_course(match, course)
             ],
-            conflicts=[
-                [match for match in group if _is_fee_fact(match)]
-                for group in fact_retrieval.conflicts
-                if any(_is_fee_fact(match) for match in group)
-            ],
+            conflicts=[],
         )
-        if fact_retrieval.conflicts:
-            fact_conflict_answer = _fee_fact_response(
-                fact_retrieval.matches, fact_retrieval.conflicts, course_label, fee_type,
-                requested_category, requested_year, language,
-            )
-            if fact_conflict_answer:
-                return fact_conflict_answer
 
         if fees and not requested_category:
             categories = {fee.student_category for fee in fees if fee.student_category not in (None, "ALL")}
@@ -546,7 +525,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                     "source_citations": citations}
 
         fact_answer = _fee_fact_response(
-            fact_retrieval.matches, fact_retrieval.conflicts, course_label, fee_type,
+            fact_retrieval.matches, course_label, fee_type,
             requested_category, requested_year, language,
         )
         if fact_answer:
