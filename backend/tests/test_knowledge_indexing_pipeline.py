@@ -23,6 +23,10 @@ def isolate_pipeline_tests_from_managed_pattern_storage(monkeypatch):
         "app.services.rag_service.find_managed_injection_match",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(
+        "app.services.rag_service.retrieve_approved_facts",
+        AsyncMock(return_value=SimpleNamespace(matches=[], conflicts=[])),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +34,10 @@ def isolate_pipeline_tests_from_managed_pattern_storage(monkeypatch):
     monkeypatch.setattr(
         "app.services.rag_service.find_managed_injection_match",
         AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "app.services.rag_service.retrieve_approved_facts",
+        AsyncMock(return_value=SimpleNamespace(matches=[], conflicts=[])),
     )
 
 

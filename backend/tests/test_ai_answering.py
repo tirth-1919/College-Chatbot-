@@ -30,6 +30,14 @@ def isolate_answering_tests_from_managed_pattern_storage(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def isolate_answering_tests_from_structured_fact_storage(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.rag_service.retrieve_approved_facts",
+        AsyncMock(return_value=SimpleNamespace(matches=[], conflicts=[])),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
@@ -269,7 +277,7 @@ async def test_unrelated_low_similarity_chunks_use_general_ai_fallback():
 
         result = await rag.answer_question(
             college_id=college_id,
-            query="Tell me about admissions",
+            query="How can I study calculus?",
             session=mock_session,
             college=college,
         )
@@ -397,7 +405,7 @@ async def test_general_programming_question_returns_code_response():
     college = _make_college(college_id=college_id)
     rag = RAGService()
 
-    with patch.object(rag, "retrieve_relevant_chunks", return_value=[]), \
+    with patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=[])), \
          patch.object(rag, "get_recent_conversation_context", return_value=[]), \
          patch("app.services.rag_service.settings") as mock_settings, \
          patch("app.services.rag_service.ai_provider_service") as mock_ai:
@@ -509,8 +517,10 @@ async def test_missing_college_specific_fact_no_fabrication():
             college=college,
         )
 
-    # AI should not fabricate specific fee amounts (₹78,000 is a known fabrication risk)
-    assert "₹78,000" not in result["answer_text"]
+    # College-specific questions without evidence get an unavailable response,
+    # rather than a generic AI answer that could invent institutional details.
+    mock_ai.generate_response.assert_not_awaited()
+    assert "no verified institutional record was found" in result["answer_text"].lower()
     assert result["is_verified"] is False
 
 
@@ -535,7 +545,7 @@ async def test_missing_fee_is_not_grounded_by_unrelated_seat_table():
     with (
         patch.object(
             rag,
-            "retrieve_relevant_chunks",
+            "_retrieve_candidate_chunks",
             new=AsyncMock(return_value=[(seat_table, 0.81)]),
         ),
         patch.object(rag, "get_recent_conversation_context", new=AsyncMock(return_value=[])),
@@ -560,10 +570,10 @@ async def test_missing_fee_is_not_grounded_by_unrelated_seat_table():
             college=college,
         )
 
-    assert result["answer_mode"] == "GENERAL_AI"
+    assert result["answer_mode"] == "COLLEGE_KNOWLEDGE"
     assert result["source_citations"] == []
     assert result["is_verified"] is False
-    assert mock_ai.generate_response.await_args.kwargs["context_chunks"] == []
+    mock_ai.generate_response.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -1787,9 +1797,16 @@ async def test_correct_assistant_message_rls_insertion():
     college = _make_college(college_id=college_id)
     rag = RAGService()
 
-    scored_chunks = [(_make_chunk(college_id=college_id, source_type="OFFICIAL_WEBSITE"), 0.90)]
+    scored_chunks = [(
+        _make_chunk(
+            college_id=college_id,
+            source_type="OFFICIAL_WEBSITE",
+            chunk_text="The official admission process is to submit an online form.",
+        ),
+        0.90,
+    )]
 
-    with patch.object(rag, "retrieve_relevant_chunks", return_value=scored_chunks), \
+    with patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=scored_chunks)), \
          patch.object(rag, "get_recent_conversation_context", return_value=[]), \
          patch("app.services.rag_service.ai_provider_service") as mock_ai:
 

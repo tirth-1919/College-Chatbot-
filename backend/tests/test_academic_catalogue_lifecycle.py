@@ -7,7 +7,8 @@ import pytest
 
 from app.services.academic_service import _requested_semester, answer_structured_question
 from app.api.v1.academic_admin import _history
-from app.models.academic import AcademicChangeHistory
+from app.models.academic import AcademicChangeHistory, AcademicCourse, AcademicFee
+from app.models.knowledge import ExtractedFact
 
 
 class _Scalars:
@@ -30,18 +31,25 @@ class _Result:
 
 
 class _Session:
-    def __init__(self, courses, fees=()):
+    def __init__(self, courses, fees=(), facts=()):
         self.courses = courses
         self.fees = fees
+        self.facts = facts
         self.statements = []
 
     async def execute(self, statement):
         self.statements.append(statement)
-        allowed = ("APPROVED", "VERIFIED")
-        if len(self.statements) == 1:
+        entity = statement.column_descriptions[0].get("entity")
+        if entity is AcademicCourse:
+            allowed = ("APPROVED", "VERIFIED")
             rows = [row for row in self.courses if row.verification_status in allowed and row.active_status]
-        else:
+        elif entity is AcademicFee:
+            allowed = ("APPROVED", "VERIFIED")
             rows = [row for row in self.fees if row.verification_status in allowed]
+        elif entity is ExtractedFact:
+            rows = [row for row in self.facts if row.verification_status == "ADMIN_VERIFIED"]
+        else:
+            rows = []
         return _Result(rows)
 
     async def scalar(self, statement):

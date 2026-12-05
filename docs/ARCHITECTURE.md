@@ -105,15 +105,16 @@ flowchart TB
 
 ### 3.3. Knowledge Review & Publishing Pipeline
 1. Extracted content is decomposed into `document_paragraphs` or `website_pages`.
-2. Content is parsed into atomic `extracted_facts` and semantic `knowledge_chunks`.
-3. Chunks enter `PENDING_REVIEW` status.
-4. College Admins review facts in an administrative queue. They can edit content, accept facts, or reject inaccurate data.
-5. Once marked `APPROVED`, an admin explicitly triggers `PUBLISHED`.
-6. Only chunks with status `PUBLISHED` and `is_active = TRUE` are queried during student RAG retrieval.
+2. PDF processing creates pending atomic `extracted_facts` and semantic `knowledge_chunks`.
+3. Admin-approved facts use `verification_status = 'ADMIN_VERIFIED'`; pending and rejected facts are excluded from student answers.
+4. Knowledge chunks follow a separate review lifecycle and are used only when `status = 'PUBLISHED'` and `is_active = TRUE`.
+5. `extracted_facts` do not currently have independent publication or effective-date columns. Date-, year-, and student-category-specific fee applicability is represented by `academic_fees`.
 
 ### 3.4. Hybrid RAG (Retrieval-Augmented Generation)
 - **Vector Search**: PostgreSQL `pgvector` performing cosine similarity on vector embeddings (768 or 1536 dimensions).
 - **Keyword / Semantic Hybrid Retrieval**: Combines pgvector distance with PostgreSQL full-text search (`tsvector` / BM25-equivalent ranking) using Reciprocal Rank Fusion (RRF).
+- **Structured Fact Retrieval**: Student questions also search `ADMIN_VERIFIED` facts directly with an explicit `college_id` filter. Relevant facts are combined with published website/PDF chunks, duplicate evidence is suppressed, and fact citations retain the approved fact ID and PDF source/page when available.
+- **Institutional Question Guard**: College-specific questions without verified evidence receive a localized unavailable response instead of a generic AI answer. Conflicting approved facts are returned for verification rather than arbitrarily selecting a value.
 - **Tenant Isolation in Vector Queries**:
   ```sql
   SELECT id, chunk_text, 1 - (embedding <=> :query_vector) AS similarity

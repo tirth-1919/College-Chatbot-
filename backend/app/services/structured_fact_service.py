@@ -1,0 +1,138 @@
+"""Tenant-scoped retrieval for approved Admin Structured Facts."""
+
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Any, Dict, List
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.document import Document
+from app.models.knowledge import ExtractedFact
+from app.services.question_intent_service import canonical_search_terms
+
+
+@dataclass(frozen=True)
+class FactMatch:
+    fact: ExtractedFact
+    title: str
+    page_number: int | None
+    score: int
+
+    def citation(self) -> dict:
+        citation: dict[str, Any] = {
+            "title": self.title,
+            "source_name": self.title,
+            "source_type": "ADMIN_VERIFIED",
+            "fact_id": str(self.fact.id),
+            "source_record_id": str(self.fact.id),
+        }
+        if self.page_number is not None:
+            citation["page_number"] = self.page_number
+        if self.fact.source_type.upper() == "PDF":
+            citation["source_document_id"] = str(self.fact.source_id)
+        return citation
+
+
+@dataclass(frozen=True)
+class FactRetrieval:
+    matches: List[FactMatch]
+    conflicts: List[List[FactMatch]]
+
+
+def _fact_key(fact: ExtractedFact) -> str:
+    return re.sub(r"\W+", " ", fact.fact_key.casefold(), flags=re.UNICODE).strip()
+
+
+async def retrieve_approved_facts(
+    session: AsyncSession,
+    college_id: uuid.UUID,
+    query: str,
+    limit: int = 8,
+) -> FactRetrieval:
+    """Return only this tenant's Admin-approved facts relevant to the question."""
+    statement = select(ExtractedFact).where(
+        ExtractedFact.college_id == college_id,
+        ExtractedFact.verification_status == "ADMIN_VERIFIED",
+    )
+    rows = (await session.execute(statement)).scalars().all()
+    query_terms = canonical_search_terms(query)
+    if not query_terms:
+        return FactRetrieval(matches=[], conflicts=[])
+
+    ranked: List[tuple[ExtractedFact, int]] = []
+    for fact in rows:
+        fact_terms = canonical_search_terms(
+            f"{fact.category} {fact.fact_key} {fact.fact_value}",
+            intent="general",
+        )
+        overlap = query_terms & fact_terms
+        if overlap:
+            ranked.append((fact, len(overlap)))
+    ranked.sort(key=lambda item: (-item[1], item[0].fact_key.casefold(), str(item[0].id)))
+
+    grouped: Dict[str, List[tuple[ExtractedFact, int]]] = {}
+    seen_values: set[tuple[str, str, str]] = set()
+    for fact, score in ranked:
+        normalized_value = re.sub(r"\s+", " ", fact.fact_value.casefold()).strip()
+        identity = (fact.category.casefold(), _fact_key(fact), normalized_value)
+        if identity in seen_values:
+            continue
+        seen_values.add(identity)
+        grouped.setdefault(f"{fact.category.casefold()}::{_fact_key(fact)}", []).append((fact, score))
+
+    conflict_group_keys = [
+        key for key, group in grouped.items()
+        if len({re.sub(r"\s+", " ", item[0].fact_value.casefold()).strip() for item in group}) > 1
+    ]
+    conflict_key_set = set(conflict_group_keys)
+    conflict_groups = [grouped[key] for key in conflict_group_keys]
+    selected_all = [
+        (fact, score)
+        for key, group in grouped.items()
+        if key not in conflict_key_set
+        for fact, score in group
+    ]
+    selected_all.sort(key=lambda item: (-item[1], item[0].fact_key.casefold(), str(item[0].id)))
+    selected = selected_all[:limit]
+
+    pdf_ids = {
+        fact.source_id for fact, _ in selected
+        if fact.source_type.upper() == "PDF"
+    }
+    pdf_ids.update(
+        fact.source_id for group in conflict_groups for fact, _ in group
+        if fact.source_type.upper() == "PDF"
+    )
+    document_names: Dict[uuid.UUID, str] = {}
+    if pdf_ids:
+        documents = await session.execute(
+            select(Document.id, Document.original_filename).where(
+                Document.college_id == college_id,
+                Document.id.in_(pdf_ids),
+            )
+        )
+        document_names = {
+            document_id: filename for document_id, filename in documents.all()
+        }
+
+    def make_match(fact: ExtractedFact, score: int) -> FactMatch:
+        page = re.search(r"\bpage\s+(\d+)\b", fact.fact_key, re.IGNORECASE)
+        if fact.source_type.upper() == "PDF":
+            title = document_names.get(fact.source_id, "Approved PDF knowledge")
+        else:
+            title = fact.fact_key.strip() or "Admin Structured Fact"
+        return FactMatch(
+            fact=fact,
+            title=title,
+            page_number=int(page.group(1)) if page else None,
+            score=score,
+        )
+
+    matches = [make_match(fact, score) for fact, score in selected]
+    conflicts = [
+        [make_match(fact, score) for fact, score in group]
+        for group in conflict_groups
+    ]
+    return FactRetrieval(matches=matches, conflicts=conflicts)

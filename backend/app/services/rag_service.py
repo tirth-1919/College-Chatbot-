@@ -25,12 +25,53 @@ from app.services.ai_provider_service import ai_provider_service
 from app.services.multilingual_config import multilingual_config
 from app.services.domain_query_normalizer import normalize_domain_query
 from app.services.prompt_injection_patterns import find_managed_injection_match
+from app.services.question_intent_service import (
+    canonical_search_terms,
+    is_institutional_question,
+)
+from app.services.structured_fact_service import FactRetrieval, retrieve_approved_facts
 
 logger = logging.getLogger(__name__)
 
 # Feature flag: set to True after 002_ai_failover_columns.sql migration is confirmed applied.
 # Can also be driven by settings.AI_NEW_ENUM_ENABLED (bool, default False).
 _NEW_ENUM_VALUES_AVAILABLE: bool = getattr(settings, 'AI_NEW_ENUM_ENABLED', False)
+
+
+def _normalized_evidence_text(text: str) -> str:
+    return re.sub(r"\W+", " ", (text or "").casefold(), flags=re.UNICODE).strip()
+
+
+def _deduplicate_fact_chunks(
+    retrieval: FactRetrieval,
+    scored_chunks: List[Tuple[KnowledgeChunk, float]],
+) -> list:
+    """Avoid adding the same source paragraph twice to the answer context."""
+    retained = []
+    chunk_texts = [
+        (chunk, _normalized_evidence_text(chunk.chunk_text))
+        for chunk, _ in scored_chunks
+    ]
+    for match in retrieval.matches:
+        fact_text = _normalized_evidence_text(match.fact.fact_value)
+        duplicate = False
+        for chunk, normalized_chunk in chunk_texts:
+            same_pdf = (
+                match.fact.source_type.upper() == "PDF"
+                and chunk.source_type.upper() in {"PDF", "DOCUMENT"}
+                and match.fact.source_id == chunk.source_id
+            )
+            text_overlap = bool(
+                fact_text
+                and normalized_chunk
+                and (fact_text in normalized_chunk or normalized_chunk in fact_text)
+            )
+            if text_overlap or (same_pdf and text_overlap):
+                duplicate = True
+                break
+        if not duplicate:
+            retained.append(match)
+    return retained
 
 
 class RAGService:
@@ -795,6 +836,10 @@ class RAGService:
         # 0. Auto-detect language from the user query; client hint used as tiebreaker for English
         language = multilingual_config.auto_detect_and_normalize(query, language or "en")
         retrieval_query, query_corrections = normalize_domain_query(query)
+        if language in ("hi", "gu", "hinglish"):
+            retrieval_query = (
+                f"{retrieval_query} {' '.join(canonical_search_terms(query))}"
+            ).strip()
         if query_corrections:
             logger.info(
                 "Applied college-domain spelling corrections",
@@ -858,41 +903,110 @@ class RAGService:
             raw_candidates = []
         scored_chunks = self._select_relevant_evidence(retrieval_query, raw_candidates)[:8]
 
-        # 3. Similarity only retrieves candidates; lexical evidence coverage decides
-        # whether any college chunks may be cited or sent to the answer generator.
-        answer_mode = "COLLEGE_KNOWLEDGE" if scored_chunks else "GENERAL_AI"
+        # 3. Approved Admin facts are searched independently of vector indexing.
+        fact_retrieval = (
+            await retrieve_approved_facts(
+                session=session,
+                college_id=college_id,
+                query=query,
+            )
+            if is_institutional_question(query)
+            else FactRetrieval(matches=[], conflicts=[])
+        )
+        if fact_retrieval.conflicts:
+            conflict_matches = [
+                match for group in fact_retrieval.conflicts for match in group
+            ]
+            citations = list({
+                match.fact.id: match.citation() for match in conflict_matches
+            }.values())
+            if language == "hi":
+                answer_text = "कॉलेज के सत्यापित रिकॉर्ड में इस विषय पर विरोधाभासी जानकारी है। कृपया सही जानकारी के लिए कॉलेज से पुष्टि करें।"
+            elif language == "gu":
+                answer_text = "કોલેજના ચકાસાયેલ રેકોર્ડમાં આ વિષય પર વિરોધાભાસી માહિતી છે. કૃપા કરીને સાચી માહિતી માટે કોલેજ પાસેથી પુષ્ટિ કરો."
+            elif language == "hinglish":
+                answer_text = "College ke verified records mein is topic par conflicting information hai. Sahi detail ke liye college se confirm karein."
+            else:
+                answer_text = "Approved college records contain conflicting information on this topic. Please confirm the correct details with the college."
+            return {
+                "answer_text": answer_text,
+                "is_verified": False,
+                "answer_source_type": "NO_RELIABLE_INFORMATION",
+                "evidence_confidence": None,
+                "source_citations": citations,
+                "token_count": len(answer_text.split()),
+                "model_used": "structured-fact-conflict-check",
+                "answer_mode": "COLLEGE_KNOWLEDGE",
+                "actual_provider": "STRUCTURED_FACT_VALIDATION",
+                "actual_model": "structured-fact-conflict-check",
+                "fallback_reason": "conflicting_approved_facts",
+                "attempt_count": 0,
+                "request_duration_ms": None,
+                "detected_language": language,
+                "follow_up_suggestions": [],
+            }
 
-        # 4. Build Citations & Evidence (only when we have chunks)
+        # 4. Similarity only retrieves candidates; lexical evidence coverage decides
+        # whether any college chunks may be cited or sent to the answer generator.
+        fact_matches = _deduplicate_fact_chunks(fact_retrieval, scored_chunks)
+        has_institutional_evidence = bool(scored_chunks or fact_matches)
+        answer_mode = "COLLEGE_KNOWLEDGE" if has_institutional_evidence else "GENERAL_AI"
+
+        # 5. Build citations and context from published chunks and approved facts.
         citations = self.build_citations(scored_chunks, college=college) if scored_chunks else []
         context_chunks = []
         if scored_chunks:
-            context_chunks = [
-                {
-                    "source_title": (
-                        f"{c['source_name']} — {c['section']}"
-                        if c["section"] != c["source_name"]
-                        else c["source_name"]
-                    ),
-                    "text": chunk.chunk_text,
-                }
-                for (chunk, _), c in zip(scored_chunks, citations)
-            ]
+            for chunk, score in scored_chunks:
+                chunk_citations = self.build_citations([(chunk, score)], college=college)
+                citation = chunk_citations[0] if chunk_citations else {}
+                source_name = citation.get("source_name") or citation.get("title") or "Published college knowledge"
+                section = citation.get("section")
+                source_title = f"{source_name} — {section}" if section and section != source_name else source_name
+                context_chunks.append({"source_title": source_title, "text": chunk.chunk_text})
+        if fact_matches:
+            for match in fact_matches:
+                page = f" (page {match.page_number})" if match.page_number is not None else ""
+                context_chunks.append({
+                    "source_title": f"{match.title}{page}",
+                    "text": f"{match.fact.category}: {match.fact.fact_key}\n{match.fact.fact_value}",
+                })
+                citations.append(match.citation())
 
-        # 5. Fetch Multi-Turn Dialogue Context
+        if not has_institutional_evidence and is_institutional_question(query):
+            answer_text = multilingual_config.get_fallback_message(language)
+            return {
+                "answer_text": answer_text,
+                "is_verified": False,
+                "answer_source_type": "NO_RELIABLE_INFORMATION",
+                "evidence_confidence": None,
+                "source_citations": [],
+                "token_count": len(answer_text.split()),
+                "model_used": "verified-evidence-unavailable",
+                "answer_mode": "COLLEGE_KNOWLEDGE",
+                "actual_provider": "NO_RELIABLE_INFORMATION",
+                "actual_model": "verified-evidence-unavailable",
+                "fallback_reason": "no_verified_institutional_evidence",
+                "attempt_count": 0,
+                "request_duration_ms": None,
+                "detected_language": language,
+                "follow_up_suggestions": [],
+            }
+
+        # 6. Fetch Multi-Turn Dialogue Context
         dialogue_context = await self.get_recent_conversation_context(session_id, session, limit=4)
         history_str = ""
         if dialogue_context:
             history_lines = [f"{turn['role'].capitalize()}: {turn['text']}" for turn in dialogue_context]
             history_str = "\n<recent_conversation_context>\n" + "\n".join(history_lines) + "\n</recent_conversation_context>\n"
 
-        # 6. Choose system instruction based on answer mode
+        # 7. Choose system instruction based on answer mode
         lang_instruction = multilingual_config.get_instruction(language)
         if answer_mode == "GENERAL_AI" and settings.AI_GENERAL_ANSWERING_ENABLED:
             system_instruction = f"{self.GENERAL_AI_SYSTEM_INSTRUCTION}\n\n{lang_instruction}\n{history_str}"
         else:
             system_instruction = f"{self.SYSTEM_INSTRUCTION}\n\n{lang_instruction}\n{history_str}"
 
-        # 7. Generate AI response
+        # 8. Generate AI response
         ai_result = await ai_provider_service.generate_response(
             prompt=query,
             system_instruction=system_instruction,
@@ -904,7 +1018,7 @@ class RAGService:
         actual_provider = ai_result.get("provider", "GEMINI")
         actual_model = ai_result.get("model", "")
 
-        # 8. Determine source type and verification status
+        # 9. Determine source type and verification status
         if answer_mode == "GENERAL_AI" and settings.AI_GENERAL_ANSWERING_ENABLED:
             # General AI answers are never college-verified
             if actual_provider in ("UNAVAILABLE", "NO_RELIABLE_INFORMATION", "CAMPUSAI_ASSISTANT"):
@@ -914,7 +1028,10 @@ class RAGService:
             is_verified = False
         else:
             # COLLEGE_KNOWLEDGE
-            final_source_type = self.resolve_source_type_hierarchy(scored_chunks, actual_provider)
+            final_source_type = (
+                self.resolve_source_type_hierarchy(scored_chunks, actual_provider)
+                if scored_chunks else "ADMIN_VERIFIED"
+            )
             is_verified = final_source_type in ("OFFICIAL_WEBSITE", "ADMIN_VERIFIED")
 
         evidence_confidence = self.calculate_evidence_confidence(
@@ -924,14 +1041,14 @@ class RAGService:
             is_verified=is_verified,
         )
 
-        # 9. Handle complete unavailability (all providers failed)
+        # 10. Handle complete unavailability (all providers failed)
         answer_text = ai_result.get("text", "")
         if actual_provider in ("UNAVAILABLE", "NO_RELIABLE_INFORMATION", "CAMPUSAI_ASSISTANT"):
             final_source_type = "NO_RELIABLE_INFORMATION"
             is_verified = False
             # Keep the controlled answer message from ai_provider_service
 
-        # 10. For GENERAL_AI with disabled flag, return localized fallback
+        # 11. For GENERAL_AI with disabled flag, return localized fallback
         elif answer_mode == "GENERAL_AI" and not settings.AI_GENERAL_ANSWERING_ENABLED:
             final_source_type = "NO_RELIABLE_INFORMATION"
             is_verified = False

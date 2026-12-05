@@ -24,6 +24,10 @@ class MultilingualConfig:
         "wahan", "woh", "yeh", "ye", "aap", "tum", "main", "hum",
         "college", "fees", "admission", "kitni", "kya"
     })
+    _GUJARATI_LATIN_MARKERS = frozenset({
+        "shu", "chhe", "che", "ketli", "ketla", "ketlu", "tamari",
+        "maru", "kem", "kayi", "kevi",
+    })
 
     LANGUAGE_NAMES = {
         "en": "English",
@@ -126,6 +130,9 @@ class MultilingualConfig:
 
         # 3. Latin script — check for Hinglish marker words
         latin_words = set(re.findall(r'[a-zA-Z]+', stripped.lower()))
+        gujarati_hits = latin_words & cls._GUJARATI_LATIN_MARKERS
+        if gujarati_hits:
+            return "gu"
         hinglish_hits = latin_words & cls._HINGLISH_MARKERS
         # Need at least 2 Hinglish markers OR any single strong marker
         # (excluding very common English words used in Hinglish too)
