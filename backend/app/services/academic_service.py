@@ -560,9 +560,14 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
             "gu": f"કોલેજના મંજૂર રેકોર્ડમાં {course_label} માટે ચકાસાયેલ {requested} ફી ઉપલબ્ધ નથી.",
             "hinglish": f"College ke approved records mein {course_label} ke liye verified {requested} fee available nahi hai.",
         }
+        default_no_fee_message = (
+            f"I can't provide a verified amount for {requested} fee for {course_label}; it is not available in this college's approved records."
+            if course is None
+            else f"I don't have a verified {requested} fee for {course_label} in this college's approved records."
+        )
         return {"message_text": no_fee_messages.get(
                     language,
-                    f"I don't have a verified {requested} fee for {course_label} in this college's approved records.",
+                    default_no_fee_message,
                 ),
                 "answer_source_type": "NO_RELIABLE_INFORMATION", "is_verified": False, "source_citations": []}
 

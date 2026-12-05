@@ -271,6 +271,19 @@ async def test_conflicting_fee_facts_block_an_existing_fee_schedule():
 
 
 @pytest.mark.asyncio
+async def test_missing_course_fee_keeps_explicit_verified_amount_unavailable_wording():
+    college_id = uuid.uuid4()
+
+    answer = await answer_structured_question(
+        _Session(college_id), college_id, "Bachelor of Robotics semester 1 fee"
+    )
+
+    assert answer["is_verified"] is False
+    assert "can't provide a verified amount" in answer["message_text"]
+    assert "not available" in answer["message_text"]
+
+
+@pytest.mark.asyncio
 async def test_unapproved_or_other_tenant_facts_are_never_retrieved():
     ait_id, rcti_id = uuid.uuid4(), uuid.uuid4()
     facts = [
