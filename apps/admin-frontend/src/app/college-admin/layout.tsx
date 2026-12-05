@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAdminAuth } from "@/hooks/use-admin-auth";
 import { CollegeAdminSidebar } from "@/components/CollegeAdminSidebar";
@@ -13,6 +13,14 @@ export default function CollegeAdminLayout({
 }) {
   const router = useRouter();
   const { admin, isAuthenticated, isLoading } = useAdminAuth();
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    document.body.style.overflow = isMobileMenuOpen ? "hidden" : "";
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [isMobileMenuOpen]);
 
   useEffect(() => {
     if (!isLoading) {
@@ -42,12 +50,12 @@ export default function CollegeAdminLayout({
   return (
     <div className="flex h-screen bg-[#0B0B0D] overflow-hidden">
       {/* College Admin Sidebar */}
-      <CollegeAdminSidebar />
+      <CollegeAdminSidebar mobileOpen={isMobileMenuOpen} onCloseMobile={() => setIsMobileMenuOpen(false)} />
 
       {/* Main content body */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <CollegeAdminNavbar />
-        <main className="flex-1 overflow-y-auto p-6 lg:p-8 bg-[#0B0B0D]">
+        <CollegeAdminNavbar onOpenMenu={() => setIsMobileMenuOpen(true)} />
+        <main className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 xl:p-8 bg-[#0B0B0D]">
           {children}
         </main>
       </div>

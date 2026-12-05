@@ -245,6 +245,7 @@ export default function ChatPage() {
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isSwitchCollegeOpen, setIsSwitchCollegeOpen] = useState(false);
   const [isSavedAnswersOpen, setIsSavedAnswersOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [similarTopicLookup, setSimilarTopicLookup] = useState<{
     sessionId: string;
     userId: string;
@@ -259,6 +260,13 @@ export default function ChatPage() {
 
   const messagesRef = useRef<ChatMessageData[]>([]);
   messagesRef.current = messages;
+
+  useEffect(() => {
+    document.body.style.overflow = isMobileMenuOpen ? "hidden" : "";
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [isMobileMenuOpen]);
 
   useEffect(() => {
     setConversationSummary(null);
@@ -1434,10 +1442,13 @@ export default function ChatPage() {
         sessions={visibleHistorySessions}
         collegeNames={Object.fromEntries(colleges.map((college) => [college.id, college.name]))}
         activeSessionId={activeSessionId}
+        mobileOpen={isMobileMenuOpen}
+        onCloseMobile={() => setIsMobileMenuOpen(false)}
         showingArchivedSessions={showingArchivedSessions}
         onToggleArchivedSessions={handleToggleArchivedSessions}
         onOpenSavedAnswers={() => setIsSavedAnswersOpen(true)}
         onSelectSession={(id) => {
+          setIsMobileMenuOpen(false);
           const selectedSession = visibleHistorySessions.find((session) => session.id === id);
           if (!selectedSession?.college_id) return;
           if (activeSessionRef.current === id) return;
@@ -1471,7 +1482,10 @@ export default function ChatPage() {
           }
         }}
         onPrefetchSession={(id, cId) => chatService.prefetchSession(id, cId)}
-        onNewSession={handleNewSession}
+        onNewSession={() => {
+          handleNewSession();
+          setIsMobileMenuOpen(false);
+        }}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
         onRestoreSession={handleRestoreSession}
@@ -1481,6 +1495,7 @@ export default function ChatPage() {
       <ChatWindow
         collegeId={collegeId}
         collegeName={collegeName}
+        onOpenMenu={() => setIsMobileMenuOpen(true)}
         messages={messages}
         conversationSummary={conversationSummary}
         canSaveAnswers={Boolean(user)}

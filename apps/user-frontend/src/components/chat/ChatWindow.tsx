@@ -38,6 +38,7 @@ interface ChatWindowProps {
   similarConversationCheckLoading?: boolean;
   similarConversationCheckError?: boolean;
   onOpenSimilarConversation?: (suggestion: SimilarConversationSuggestionData) => void;
+  onOpenMenu?: () => void;
 }
 
 type GreetingKey = "greetingMorning" | "greetingAfternoon" | "greetingEvening" | "greetingLateNight";
@@ -63,6 +64,7 @@ export function ChatWindow({
   similarConversationCheckLoading = false,
   similarConversationCheckError = false,
   onOpenSimilarConversation,
+  onOpenMenu,
 }: ChatWindowProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [greetingKey, setGreetingKey] = useState<GreetingKey | null>(null);
@@ -188,6 +190,7 @@ export function ChatWindow({
         onClearSession={onClearSession}
         onOpenSupport={onOpenSupport}
         onOpenSwitchCollege={onOpenSwitchCollege}
+        onOpenMenu={onOpenMenu}
       />
 
       {conversationSummary && (

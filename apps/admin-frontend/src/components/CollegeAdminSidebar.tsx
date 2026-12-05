@@ -81,7 +81,13 @@ const COLLEGE_ADMIN_ROUTE_APIS: Record<string, string> = {
   "/college-admin/notifications": "/college-admin/notifications",
 };
 
-export function CollegeAdminSidebar() {
+export function CollegeAdminSidebar({
+  mobileOpen = false,
+  onCloseMobile,
+}: {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const { admin, logout } = useAdminAuth();
@@ -98,11 +104,20 @@ export function CollegeAdminSidebar() {
   };
 
   return (
-    <aside
-      className={`relative border-r border-[#2A2A30] bg-[#111114] flex flex-col justify-between transition-all duration-200 z-40 ${
-        collapsed ? "w-16" : "w-64"
-      }`}
-    >
+    <>
+      {mobileOpen && (
+        <button
+          type="button"
+          aria-label="Close admin navigation"
+          onClick={onCloseMobile}
+          className="fixed inset-0 z-[69] bg-black/60 lg:hidden"
+        />
+      )}
+      <aside
+      className={`admin-sidebar relative border-r border-[#2A2A30] bg-[#111114] flex-col justify-between transition-all duration-200 z-[70] lg:z-40 ${
+        mobileOpen ? "fixed inset-y-0 left-0 flex w-[min(18rem,calc(100vw-3rem))] shadow-2xl" : "hidden lg:flex"
+      } ${collapsed ? "lg:w-16" : "lg:w-64"}`}
+      >
       {/* Top Header / Branding */}
       <div>
         <div className="h-16 px-4 border-b border-[#2A2A30] flex items-center justify-between">
@@ -127,11 +142,21 @@ export function CollegeAdminSidebar() {
           </Link>
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className="p-1 rounded-md text-[#71717A] hover:text-[#F5F5F5] hover:bg-[#1F1F23] transition"
+            className="hidden lg:block p-1 rounded-md text-[#71717A] hover:text-[#F5F5F5] hover:bg-[#1F1F23] transition"
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
             {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
           </button>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="lg:hidden h-11 w-11 flex items-center justify-center rounded-md text-[#A1A1AA] hover:text-[#F5F5F5] hover:bg-[#1F1F23]"
+              aria-label="Close admin navigation"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+          )}
         </div>
 
         {/* Navigation list */}
@@ -151,6 +176,7 @@ export function CollegeAdminSidebar() {
                     key={item.href}
                     href={item.href}
                     prefetch={true}
+                    onClick={onCloseMobile}
                     onMouseEnter={() => handlePrefetch(item.href)}
                     onFocus={() => handlePrefetch(item.href)}
                     title={collapsed ? item.name : undefined}
@@ -204,7 +230,8 @@ export function CollegeAdminSidebar() {
           )}
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }
 

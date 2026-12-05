@@ -42,6 +42,8 @@ interface ChatSidebarProps {
   onRestoreSession: (id: string) => void;
   onPrefetchSession?: (id: string, collegeId: string) => void;
   onOpenSavedAnswers?: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export function ChatSidebar({
@@ -57,6 +59,8 @@ export function ChatSidebar({
   onRestoreSession,
   onPrefetchSession,
   onOpenSavedAnswers,
+  mobileOpen = false,
+  onCloseMobile,
 }: ChatSidebarProps) {
   const { user, isAuthenticated, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -101,7 +105,21 @@ export function ChatSidebar({
 
   return (
     <>
-      <div className="w-56 sm:w-64 lg:w-72 border-r border-[#2A2A30] bg-[#111114] flex flex-col h-full shrink-0 relative">
+      {mobileOpen && (
+        <button
+          type="button"
+          aria-label="Close conversation menu"
+          onClick={onCloseMobile}
+          className="fixed inset-0 z-[69] bg-black/60 lg:hidden"
+        />
+      )}
+      <div
+        className={`chat-sidebar w-56 sm:w-64 lg:w-72 border-r border-[#2A2A30] bg-[#111114] flex-col h-full shrink-0 relative ${
+          mobileOpen ? "flex fixed inset-y-0 left-0 z-[70] shadow-2xl lg:relative" : "hidden lg:flex"
+        }`}
+        role={mobileOpen ? "dialog" : undefined}
+        aria-modal={mobileOpen ? "true" : undefined}
+      >
         {/* Top Header: Product wordmark */}
         <div className="px-4 py-3.5 border-b border-[#2A2A30] flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5 hover:opacity-90 transition">
@@ -114,6 +132,16 @@ export function ChatSidebar({
               AI FAQ Chat Bot
             </span>
           </Link>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="lg:hidden h-11 w-11 flex items-center justify-center rounded-lg text-[#A1A1AA] hover:text-[#F5F5F5] hover:bg-[#1F1F23]"
+              aria-label="Close conversation menu"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
         </div>
 
         {/* New Conversation Button (ChatGPT style) */}

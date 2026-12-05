@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, Trash2, ArrowLeftRight, LifeBuoy } from "lucide-react";
+import { Globe, Trash2, ArrowLeftRight, LifeBuoy, Menu } from "lucide-react";
 import { SupportedLanguage } from "@/hooks/use-translation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
@@ -11,6 +11,7 @@ interface ChatHeaderProps {
   onClearSession: () => void;
   onOpenSupport?: () => void;
   onOpenSwitchCollege?: () => void;
+  onOpenMenu?: () => void;
 }
 
 export function ChatHeader({
@@ -20,9 +21,10 @@ export function ChatHeader({
   onClearSession,
   onOpenSupport,
   onOpenSwitchCollege,
+  onOpenMenu,
 }: ChatHeaderProps) {
   // If no college is connected yet (initial welcome state), do not display the college subheader row
-  if (!collegeName) {
+  if (!collegeName && !onOpenMenu) {
     return null;
   }
 
@@ -30,6 +32,16 @@ export function ChatHeader({
     <div className="px-5 py-3 border-b border-[#2A2A30] bg-[#111114] flex flex-wrap items-center justify-between gap-3 shrink-0">
       {/* Connected College Name & Clean Switch College Button */}
       <div className="flex items-center gap-3">
+        {onOpenMenu && (
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            className="lg:hidden h-11 w-11 flex items-center justify-center rounded-lg border border-[#2A2A30] text-[#A1A1AA] hover:text-[#F5F5F5] hover:bg-[#1F1F23]"
+            aria-label="Open conversation menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        )}
         <span className="text-sm font-semibold text-[#F5F5F5] tracking-tight">
           {collegeName}
         </span>

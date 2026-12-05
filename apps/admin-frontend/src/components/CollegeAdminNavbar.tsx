@@ -12,10 +12,11 @@ import {
   Bell,
   Building2,
   ShieldCheck,
+  Menu,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
-export function CollegeAdminNavbar() {
+export function CollegeAdminNavbar({ onOpenMenu }: { onOpenMenu?: () => void }) {
   const pathname = usePathname();
   const { admin } = useAdminAuth();
   const [college, setCollege] = useState<CollegeProfile | null>(null);
@@ -44,6 +45,16 @@ export function CollegeAdminNavbar() {
     <header className="h-16 border-b border-[#2A2A30] bg-[#111114] px-6 flex items-center justify-between z-30">
       {/* Breadcrumbs */}
       <div className="flex items-center gap-3">
+        {onOpenMenu && (
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            className="lg:hidden h-11 w-11 flex items-center justify-center rounded-lg border border-[#2A2A30] text-[#A1A1AA]"
+            aria-label="Open admin navigation"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        )}
         <span className="text-xs text-[#71717A]">College Admin</span>
         <span className="text-xs text-[#3F3F46]">/</span>
         <h2 className="text-sm font-semibold text-[#F5F5F5]">{getBreadcrumb()}</h2>

@@ -242,3 +242,158 @@ html:not(.dark) input, html:not(.dark) textarea, html:not(.dark) select,
 html.light input, html.light textarea, html.light select {
   color-scheme: light;
 }
+
+/* Responsive application shell */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+img,
+svg,
+canvas,
+video {
+  max-width: 100%;
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  min-height: 44px;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+textarea,
+select {
+  max-width: 100%;
+}
+
+.admin-sidebar {
+  height: 100dvh;
+  max-width: calc(100vw - 3rem);
+  overscroll-behavior: contain;
+}
+
+@media (min-width: 1024px) {
+  .admin-sidebar {
+    height: 100vh;
+  }
+}
+
+@media (max-width: 1023px) {
+  header {
+    height: auto;
+    min-height: 64px;
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+
+  header > div {
+    min-width: 0;
+  }
+
+  main {
+    min-width: 0;
+  }
+
+  table {
+    min-width: 680px;
+  }
+
+  [role="dialog"],
+  [aria-modal="true"] {
+    max-width: 100vw;
+  }
+
+  [role="dialog"] > div,
+  [aria-modal="true"] > div {
+    max-width: calc(100vw - 1.5rem);
+  }
+}
+
+@media (max-width: 767px) {
+  [class*="grid-cols"] {
+    max-width: 100%;
+  }
+
+  .admin-sidebar {
+    width: min(18rem, calc(100vw - 2.5rem));
+  }
+
+  main {
+    overflow-x: hidden;
+  }
+
+  form,
+  fieldset {
+    max-width: 100%;
+  }
+
+  form [class*="grid-cols"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .overflow-x-auto {
+    overscroll-behavior-inline: contain;
+  }
+}
+
+@media (max-width: 479px) {
+  body {
+    font-size: 14px;
+  }
+
+  header {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
+
+  header h2 {
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font-size: 16px;
+  }
+
+  [class*="grid-cols-2"] {
+    grid-template-columns: repeat(1, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 359px) {
+  .admin-sidebar {
+    width: calc(100vw - 1.25rem);
+  }
+
+  button,
+  a {
+    overflow-wrap: anywhere;
+  }
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  .admin-sidebar {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
