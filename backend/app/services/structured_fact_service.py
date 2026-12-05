@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.models.knowledge import ExtractedFact
-from app.services.question_intent_service import canonical_search_terms, classify_question
+from app.services.question_intent_service import (
+    canonical_search_terms,
+    classify_question,
+    specific_facility_terms,
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,9 @@ async def retrieve_approved_facts(
     rows = (await session.execute(statement)).scalars().all()
     query_terms = canonical_search_terms(query)
     query_intent = classify_question(query)
+    facility_focus_terms = (
+        specific_facility_terms(query) if query_intent == "facility" else set()
+    )
     if not query_terms:
         return FactRetrieval(matches=[], conflicts=[])
 
@@ -79,6 +86,8 @@ async def retrieve_approved_facts(
             f"{fact.category} {fact.fact_key} {fact.fact_value}",
             intent="general",
         )
+        if facility_focus_terms and not facility_focus_terms.intersection(fact_terms):
+            continue
         overlap = query_terms & fact_terms
         if overlap:
             ranked.append((fact, len(overlap)))

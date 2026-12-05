@@ -52,6 +52,9 @@ _FACILITY_TERMS = {
     "auditorium", "auditoriums", "campus", "sports", "હોસ્ટેલ", "પુસ્તકાલય",
     "છાત્રાલય", "લાઇબ્રેરી", "छात्रावास", "पुस्तकालय", "सुविधा", "सुविधाएं",
 }
+_GENERIC_FACILITY_TERMS = {
+    "facility", "facilities", "सुविधा", "सुविधाएं", "સુવિધા",
+}
 
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "do", "does",
@@ -66,6 +69,11 @@ _STOPWORDS = {
 
 def tokenize(text: str) -> Set[str]:
     return {match.group(0).casefold() for match in _TOKEN_RE.finditer(text or "")}
+
+
+def specific_facility_terms(text: str) -> Set[str]:
+    """Return concrete facility terms, excluding generic facility wording."""
+    return tokenize(text) & (_FACILITY_TERMS - _GENERIC_FACILITY_TERMS)
 
 
 def classify_question(text: str) -> str:

@@ -113,7 +113,7 @@ flowchart TB
 ### 3.4. Hybrid RAG (Retrieval-Augmented Generation)
 - **Vector Search**: PostgreSQL `pgvector` performing cosine similarity on vector embeddings (768 or 1536 dimensions).
 - **Keyword / Semantic Hybrid Retrieval**: Combines pgvector distance with PostgreSQL full-text search (`tsvector` / BM25-equivalent ranking) using Reciprocal Rank Fusion (RRF).
-- **Structured Fact Retrieval**: Student questions also search `ADMIN_VERIFIED` facts directly with an explicit `college_id` filter. Relevant facts are combined with published website/PDF chunks, duplicate evidence is suppressed, and fact citations retain the approved fact ID and PDF source/page when available.
+- **Structured Fact Retrieval**: Student questions also search `ADMIN_VERIFIED` facts directly with an explicit `college_id` filter. Facility-specific questions require evidence matching the requested facility, preventing unrelated facility facts from grounding an answer. Relevant facts are combined with published website/PDF chunks, duplicate evidence is suppressed, and fact citations retain the approved fact ID and PDF source/page when available.
 - **Institutional Question Guard**: College-specific questions without verified evidence receive a localized unavailable response instead of a generic AI answer. Fee amounts embedded in multi-course facts are scoped to the matching course entry, and conflicts between approved facts and fee schedules fail closed rather than selecting a value arbitrarily.
 - **Tenant Isolation in Vector Queries**:
   ```sql
