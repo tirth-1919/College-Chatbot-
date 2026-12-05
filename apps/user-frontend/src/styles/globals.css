@@ -282,6 +282,12 @@ select {
   max-width: 100%;
 }
 
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .chat-sidebar {
   height: 100dvh;
   max-width: calc(100vw - 3rem);

@@ -518,14 +518,17 @@ export default function CollegeAdminsPage() {
               </div>
 
               <div>
-                <label className="block text-[#A1A1AA] font-medium mb-1">Administrator Full Name *</label>
+                <label htmlFor="invite-admin-name" className="block text-[#A1A1AA] font-medium mb-1">Administrator Full Name *</label>
                 <input
+                  id="invite-admin-name"
+                  name="name"
                   type="text"
                   required
                   value={inviteFullName}
                   onChange={(e) => setInviteFullName(e.target.value)}
-                  placeholder="e.g. Dr. R. K. Patel"
-                  className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] focus:outline-none focus:border-[#6366F1]"
+                  autoComplete="name"
+                  placeholder="Enter administrator's full name"
+                  className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] placeholder-[#A1A1AA]/50 focus:outline-none focus:border-[#6366F1]"
                 />
               </div>
 

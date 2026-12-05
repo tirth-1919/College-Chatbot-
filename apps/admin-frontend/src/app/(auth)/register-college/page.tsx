@@ -545,15 +545,18 @@ export default function RegisterCollegePage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
+                      <label htmlFor="college-admin-name" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
                         Administrator Full Name *
                       </label>
                       <input
+                        id="college-admin-name"
+                        name="name"
                         type="text"
                         required
                         value={formData.admin_name}
                         onChange={(e) => updateField("admin_name", e.target.value)}
-                        placeholder="Dr. Rajesh Patel"
+                        autoComplete="name"
+                        placeholder="Enter administrator's full name"
                         className="w-full px-3.5 py-2.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-[#F5F5F5] placeholder-[#A1A1AA]/50 text-xs focus:outline-none focus:border-[#6366F1] transition"
                       />
                     </div>

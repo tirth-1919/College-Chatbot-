@@ -190,15 +190,18 @@ function AcceptInvitationContent() {
                 </p>
               )}
               <div>
-                <label className="block text-[#A1A1AA] font-medium mb-1.5">Full Legal Name</label>
+                <label htmlFor="invitation-full-name" className="block text-[#A1A1AA] font-medium mb-1.5">Full Legal Name</label>
                 <div className="relative">
                   <User className="absolute left-3.5 top-3 h-4 w-4 text-[#A1A1AA]" />
                   <input
+                    id="invitation-full-name"
+                    name="name"
                     type="text"
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Dr. R. K. Patel"
+                    autoComplete="name"
+                    placeholder="Enter your full name"
                     className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#2A2A30] bg-[#1F1F23] text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 focus:outline-none focus:border-[#6366F1]"
                   />
                 </div>

@@ -303,7 +303,8 @@ export default function WebsiteSourcesPage() {
                   required
                   value={newForm.base_url}
                   onChange={(e) => setNewForm({ ...newForm, base_url: e.target.value })}
-                  placeholder="https://aitindia.in"
+                  placeholder="https://www.example.edu"
+                  autoComplete="url"
                   className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] font-mono focus:outline-none focus:border-[#10B981]"
                 />
                 <span className="text-[10px] text-[#71717A] block mt-0.5">
@@ -319,7 +320,7 @@ export default function WebsiteSourcesPage() {
                   type="text"
                   value={newForm.allowed_subdomains}
                   onChange={(e) => setNewForm({ ...newForm, allowed_subdomains: e.target.value })}
-                  placeholder="admissions.aitindia.in, courses.aitindia.in"
+                  placeholder="admissions.example.edu, courses.example.edu"
                   className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] font-mono focus:outline-none focus:border-[#10B981]"
                 />
               </div>

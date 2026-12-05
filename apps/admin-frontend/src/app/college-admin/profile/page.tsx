@@ -1672,14 +1672,17 @@ export default function CollegeProfilePage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block text-[#A1A1AA] font-medium mb-1">
+                <label htmlFor="college-leader-name" className="block text-[#A1A1AA] font-medium mb-1">
                   Principal / Director Name
                 </label>
                 <input
+                  id="college-leader-name"
+                  name="leader_name"
                   type="text"
                   value={formData.leader_name}
                   onChange={(e) => handleChange("leader_name", e.target.value)}
-                  placeholder="Dr. Rajesh K. Patel"
+                  autoComplete="name"
+                  placeholder="Enter principal or director name"
                   className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-[#F5F5F5] focus:outline-none focus:border-[#10B981]"
                 />
               </div>

@@ -552,18 +552,20 @@ export default function UserRegisterCollegePage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
+                      <label htmlFor="contact-person-name" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
                         Administrator / Registrar Name *
                       </label>
                       <input
+                        id="contact-person-name"
+                        name="name"
                         type="text"
                         required
                         value={form.contact_person_name}
                         onChange={(e) => {
                           updateField("contact_person_name", e.target.value);
-                          if (!form.initial_admin_name) updateField("initial_admin_name", e.target.value);
                         }}
-                        placeholder="Dr. R. K. Patel"
+                        autoComplete="name"
+                        placeholder="Enter contact person's full name"
                         className="w-full px-3.5 py-2.5 rounded-xl border border-[#2A2A30] bg-[#1F1F23] text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 focus:outline-none focus:border-[#6366F1]"
                       />
                     </div>
@@ -592,7 +594,6 @@ export default function UserRegisterCollegePage() {
                       value={form.contact_person_email}
                       onChange={(e) => {
                         updateField("contact_person_email", e.target.value);
-                        if (!form.initial_admin_email) updateField("initial_admin_email", e.target.value);
                       }}
                       placeholder="admin@aitindia.in"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#2A2A30] bg-[#1F1F23] text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 focus:outline-none focus:border-[#6366F1]"

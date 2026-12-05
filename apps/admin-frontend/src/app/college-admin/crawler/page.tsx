@@ -246,6 +246,9 @@ export default function CrawlerManagementPage() {
             onChange={(e) => setSelectedSourceId(e.target.value)}
             className="flex-1 md:w-80 bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-3 py-2 text-xs text-[#F5F5F5] focus:outline-none focus:border-[#10B981]"
           >
+            <option value="" disabled>
+              Select a website source
+            </option>
             {sources.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.base_url} (Max {s.max_pages} pages, depth {s.max_depth})
