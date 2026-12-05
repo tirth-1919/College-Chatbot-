@@ -386,7 +386,7 @@ function StatusContent() {
         {/* Footer Navigation */}
         <div className="text-center pt-4 text-xs text-[#A1A1AA]">
           Need to register another institution?{" "}
-          <Link href="/register-college" className="text-[#818CF8] hover:underline font-medium">
+          <Link href="/register-college/" className="text-[#818CF8] hover:underline font-medium">
             Start New Institutional Application &rarr;
           </Link>
         </div>

@@ -400,7 +400,7 @@ export function ChatSidebar({
                 </Link>
 
                 <Link
-                  href="/register-college"
+                  href="/register-college/"
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[#27272A] hover:text-[#F5F5F5] transition text-left cursor-pointer"
                   onClick={() => setIsProfileMenuOpen(false)}
                 >

@@ -6,6 +6,7 @@ import { adminApiRequest } from "@/lib/api-client";
 import { Shield, Lock, Mail, AlertCircle, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { CANONICAL_COLLEGE_REGISTRATION_URL } from "@/lib/registration-links";
 
 function AdminLoginContent() {
   const router = useRouter();
@@ -215,9 +216,9 @@ function AdminLoginContent() {
         </form>
 
         <div className="mt-5 pt-3 flex items-center justify-between border-t border-[#2A2A30]/50 text-[11px] text-[#A1A1AA]">
-          <Link href="/register-college" className="text-[#6366F1] hover:underline font-medium">
+          <a href={CANONICAL_COLLEGE_REGISTRATION_URL} className="text-[#6366F1] hover:underline font-medium">
             Register Institution
-          </Link>
+          </a>
           <Link href="/registration-status" className="text-[#A1A1AA] hover:text-[#F5F5F5] transition">
             Check Status →
           </Link>

@@ -51,7 +51,7 @@ export function Navbar() {
             Chatbot
           </Link>
           <Link
-            href="/register-college"
+            href="/register-college/"
             className="hidden md:flex items-center gap-1.5 text-sm text-[#A1A1AA] hover:text-[#818CF8] transition"
           >
             <ShieldCheck className="h-4 w-4 text-[#6366F1]" />

@@ -31,6 +31,7 @@ vi.mock("next/link", async () => {
 });
 
 import AdminLoginPage from "./page";
+import { CANONICAL_COLLEGE_REGISTRATION_URL } from "@/lib/registration-links";
 
 describe("AdminLoginPage", () => {
   let container: HTMLDivElement;
@@ -59,6 +60,19 @@ describe("AdminLoginPage", () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("Automatic ID Login Triggered");
     expect(container.textContent).not.toContain("Automatic College Admin Login");
+  });
+
+  it("links Register Institution to the canonical User registration form", async () => {
+    await act(async () => {
+      root.render(<AdminLoginPage />);
+    });
+
+    const registrationLink = Array.from(container.querySelectorAll("a")).find(
+      (link) => link.textContent?.trim() === "Register Institution"
+    );
+    expect(registrationLink?.getAttribute("href")).toBe(
+      CANONICAL_COLLEGE_REGISTRATION_URL
+    );
   });
 
   it("redirects a backend-verified super admin session", async () => {

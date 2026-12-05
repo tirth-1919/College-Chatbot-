@@ -15,6 +15,7 @@ import {
   Globe,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { CANONICAL_COLLEGE_REGISTRATION_URL } from "@/lib/registration-links";
 
 interface StatusRecord {
   id: string;
@@ -234,9 +235,9 @@ function RegistrationStatusContent() {
 
         {/* Footer Navigation */}
         <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
-          <Link href="/register-college" className="text-[#6366F1] hover:underline">
+          <a href={CANONICAL_COLLEGE_REGISTRATION_URL} className="text-[#6366F1] hover:underline">
             ← Apply for New College
-          </Link>
+          </a>
           <Link href="/login" className="hover:text-[#F5F5F5] transition">
             Admin Portal Login →
           </Link>
