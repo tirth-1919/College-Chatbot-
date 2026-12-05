@@ -523,6 +523,37 @@ async def test_unapproved_institutional_fact_returns_unavailable_without_general
 
 
 @pytest.mark.asyncio
+async def test_facilities_question_does_not_use_fee_or_deposit_facts_as_evidence():
+    college_id = uuid.uuid4()
+    fee_fact = _fact(
+        college_id,
+        "Library and Laboratory Security Deposit",
+        "Rs. 3,000 one-time",
+        category="FEES",
+    )
+    session = _Session(college_id, facts=[fee_fact])
+    rag = RAGService()
+
+    with (
+        patch.object(rag, "_retrieve_candidate_chunks", new=AsyncMock(return_value=[])),
+        patch("app.services.rag_service.find_managed_injection_match", new=AsyncMock(return_value=None)),
+        patch("app.services.rag_service.ai_provider_service") as provider,
+    ):
+        provider.generate_response = AsyncMock()
+        answer = await rag.answer_question(
+            college_id=college_id,
+            query="What facilities are available in the library?",
+            session=session,
+            language="en",
+        )
+
+    provider.generate_response.assert_not_awaited()
+    assert answer["is_verified"] is False
+    assert answer["answer_source_type"] == "NO_RELIABLE_INFORMATION"
+    assert answer["source_citations"] == []
+
+
+@pytest.mark.asyncio
 async def test_another_tenant_fact_is_not_answered_for_the_current_college():
     ait_id, rcti_id = uuid.uuid4(), uuid.uuid4()
     ait_fact = _fact(ait_id, "Hostel", "AIT has a hostel.", category="FACILITIES")

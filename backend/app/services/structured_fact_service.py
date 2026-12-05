@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.models.knowledge import ExtractedFact
-from app.services.question_intent_service import canonical_search_terms
+from app.services.question_intent_service import canonical_search_terms, classify_question
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,15 @@ def _fact_key(fact: ExtractedFact) -> str:
     return re.sub(r"\W+", " ", fact.fact_key.casefold(), flags=re.UNICODE).strip()
 
 
+def _is_financial_fact(fact: ExtractedFact) -> bool:
+    text = f"{fact.category} {fact.fact_key} {fact.fact_value}"
+    terms = canonical_search_terms(text, intent="general")
+    return bool(terms & {
+        "fee", "fees", "tuition", "deposit", "deposits", "cost", "charge",
+        "charges", "amount", "scholarship",
+    }) or bool(re.search(r"₹|\b(?:INR|Rs\.?)\s*\d", text, re.IGNORECASE))
+
+
 async def retrieve_approved_facts(
     session: AsyncSession,
     college_id: uuid.UUID,
@@ -58,11 +67,14 @@ async def retrieve_approved_facts(
     )
     rows = (await session.execute(statement)).scalars().all()
     query_terms = canonical_search_terms(query)
+    query_intent = classify_question(query)
     if not query_terms:
         return FactRetrieval(matches=[], conflicts=[])
 
     ranked: List[tuple[ExtractedFact, int]] = []
     for fact in rows:
+        if query_intent == "facility" and _is_financial_fact(fact):
+            continue
         fact_terms = canonical_search_terms(
             f"{fact.category} {fact.fact_key} {fact.fact_value}",
             intent="general",
