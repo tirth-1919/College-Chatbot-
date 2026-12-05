@@ -320,6 +320,102 @@ async def test_same_fee_fact_key_with_different_periods_is_not_a_conflict():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected_amount"),
+    [
+        ("BCA semester fee", "₹25,000.00"),
+        ("BCA annual fee", "₹50,000.00"),
+    ],
+)
+async def test_aggregate_fee_fact_only_uses_the_matching_course_entry(query, expected_amount):
+    college_id = uuid.uuid4()
+    course = AcademicCourse(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        course_name="Bachelor of Computer Applications",
+        course_abbreviation="BCA",
+        course_category="UNDERGRADUATE",
+        active_status=True,
+        verification_status="APPROVED",
+    )
+    fact = _fact(
+        college_id,
+        "Tuition fees approved by FRC Gujarat",
+        (
+            "1. B.E. Computer Engineering: Rs. 38,000 per semester "
+            "(Rs. 76,000 annually) 2. B.E. Information Technology: "
+            "Rs. 38,000 per semester (Rs. 76,000 annually) "
+            "8. BCA (Bachelor of Computer Applications): Rs. 25,000 per semester "
+            "(Rs. 50,000 annually)"
+        ),
+        category="DEPARTMENTS",
+    )
+
+    answer = await answer_structured_question(
+        _Session(college_id, courses=[course], facts=[fact]),
+        college_id,
+        query,
+    )
+
+    assert answer["is_verified"] is True
+    assert expected_amount in answer["message_text"]
+    assert "38,000" not in answer["message_text"]
+    assert "76,000" not in answer["message_text"]
+    assert answer["source_citations"][0]["fact_id"] == str(fact.id)
+
+
+@pytest.mark.asyncio
+async def test_aggregate_fee_fact_does_not_hide_conflicting_semester_schedules():
+    college_id = uuid.uuid4()
+    course = AcademicCourse(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        course_name="Bachelor of Computer Applications",
+        course_abbreviation="BCA",
+        course_category="UNDERGRADUATE",
+        active_status=True,
+        verification_status="APPROVED",
+    )
+    fees = [
+        AcademicFee(
+            id=uuid.uuid4(),
+            college_id=college_id,
+            course_id=course.id,
+            semester_number=semester,
+            fee_amount=amount,
+            currency="INR",
+            fee_type="SEMESTER",
+            verification_status="APPROVED",
+            student_category="ALL",
+            component_name="Tuition",
+        )
+        for semester, amount in ((1, 16000), (2, 32000))
+    ]
+    fact = _fact(
+        college_id,
+        "Tuition fees approved by FRC Gujarat",
+        (
+            "1. B.E. Computer Engineering: Rs. 38,000 per semester "
+            "(Rs. 76,000 annually) 8. BCA (Bachelor of Computer Applications): "
+            "Rs. 25,000 per semester (Rs. 50,000 annually)"
+        ),
+        category="DEPARTMENTS",
+    )
+
+    answer = await answer_structured_question(
+        _Session(college_id, courses=[course], fees=fees, facts=[fact]),
+        college_id,
+        "BCA semester fee",
+    )
+
+    assert answer["is_verified"] is False
+    assert "disagree" in answer["message_text"].lower()
+    assert not any(amount in answer["message_text"] for amount in ("16,000", "25,000", "32,000"))
+    assert any(citation.get("fact_id") == str(fact.id) for citation in answer["source_citations"])
+    assert sum(citation["title"] == "College fee schedule" for citation in answer["source_citations"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_unapproved_or_other_tenant_facts_are_never_retrieved():
     ait_id, rcti_id = uuid.uuid4(), uuid.uuid4()
     facts = [

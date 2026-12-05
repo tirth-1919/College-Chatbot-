@@ -70,11 +70,46 @@ _ANNUAL_FEE_WORDS = (
     "annual", "annually", "yearly", "per year", "per annum", "વાર્ષિક", "સાલ",
     "वार्षिक", "सालाना",
 )
+_FEE_LIST_ITEM_RE = re.compile(r"(?<!\S)(?:\d+[.)]|[-*•])\s+")
 
 
-def _fee_fact_amounts(match: FactMatch) -> list[tuple[str, Decimal, str]]:
-    """Extract typed amounts only when the approved fact labels their period."""
+def _fee_fact_value_for_course(
+    match: FactMatch,
+    course: AcademicCourse | None,
+) -> str | None:
     value = match.fact.fact_value
+    if course is None:
+        return value
+
+    aliases = tuple(
+        _norm(alias)
+        for alias in (course.course_abbreviation, course.course_code, course.course_name)
+        if alias
+    )
+    segments = _FEE_LIST_ITEM_RE.split(value)
+    if len(segments) > 1:
+        matching_segments = [
+            segment.strip()
+            for segment in segments
+            if any(alias in _norm(segment) for alias in aliases)
+        ]
+        return " ".join(matching_segments) or None
+
+    key_text = _norm(match.fact.fact_key)
+    value_text = _norm(value)
+    if any(alias in key_text or alias in value_text for alias in aliases):
+        return value
+    return None
+
+
+def _fee_fact_amounts(
+    match: FactMatch,
+    course: AcademicCourse | None = None,
+) -> list[tuple[str, Decimal, str]]:
+    """Extract typed amounts only when the approved fact labels their period."""
+    value = _fee_fact_value_for_course(match, course)
+    if value is None:
+        return []
     amounts: list[tuple[str, Decimal, str]] = []
     for amount_match in _FEE_AMOUNT_RE.finditer(value):
         start, end = amount_match.span()
@@ -113,10 +148,14 @@ def _fee_fact_amounts(match: FactMatch) -> list[tuple[str, Decimal, str]]:
     return amounts
 
 
-def _fee_fact_citations(matches: list[FactMatch], period: str | None = None) -> list[dict]:
+def _fee_fact_citations(
+    matches: list[FactMatch],
+    period: str | None = None,
+    course: AcademicCourse | None = None,
+) -> list[dict]:
     selected = [
         match for match in matches
-        if period is None or any(item[0] == period for item in _fee_fact_amounts(match))
+        if period is None or any(item[0] == period for item in _fee_fact_amounts(match, course))
     ]
     return [match.citation() for match in selected]
 
@@ -155,13 +194,7 @@ def _is_fee_fact(match: FactMatch) -> bool:
 
 
 def _fee_fact_matches_course(match: FactMatch, course: AcademicCourse | None) -> bool:
-    if course is None:
-        return True
-    fact_text = _norm(f"{match.fact.fact_key} {match.fact.fact_value}")
-    return any(
-        alias and _norm(alias) in fact_text
-        for alias in (course.course_abbreviation, course.course_code, course.course_name)
-    )
+    return _fee_fact_value_for_course(match, course) is not None
 
 
 def _fee_fact_response(
@@ -171,6 +204,7 @@ def _fee_fact_response(
     requested_category: str | None = None,
     requested_year: str | None = None,
     language: str = "en",
+    course: AcademicCourse | None = None,
 ) -> dict | None:
     parsed = []
     for match in matches:
@@ -179,7 +213,7 @@ def _fee_fact_response(
             continue
         if requested_year and year != requested_year:
             continue
-        for period, amount, currency in _fee_fact_amounts(match):
+        for period, amount, currency in _fee_fact_amounts(match, course):
             if requested_type is None or period == requested_type:
                 parsed.append((match, period, amount, currency, category, year))
     if not parsed:
@@ -461,7 +495,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
             fact_amounts = {
                 period: {amount for item in fact_retrieval.matches
                          if _fee_fact_matches_schedule(item, requested_category, requested_year)
-                         for fact_period, amount, _ in _fee_fact_amounts(item)
+                         for fact_period, amount, _ in _fee_fact_amounts(item, course)
                          if fact_period == period}
                 for period in schedule_totals
             }
@@ -478,6 +512,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                         [item for item in fact_retrieval.matches
                          if _fee_fact_matches_schedule(item, requested_category, requested_year)],
                         fee_type,
+                        course,
                     )
                 )
                 return {"message_text": f"The approved fee schedule and approved structured fee facts for {course_label} disagree. Please ask the college to verify the applicable amount.",
@@ -519,6 +554,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
                     [item for item in fact_retrieval.matches
                      if _fee_fact_matches_schedule(item, requested_category, requested_year)],
                     fee_type,
+                    course,
                 )
             )
             return {"message_text": text, "answer_source_type": "ADMIN_VERIFIED", "is_verified": True,
@@ -526,7 +562,7 @@ async def answer_structured_question(db: AsyncSession, college_id: uuid.UUID, pr
 
         fact_answer = _fee_fact_response(
             fact_retrieval.matches, course_label, fee_type,
-            requested_category, requested_year, language,
+            requested_category, requested_year, language, course,
         )
         if fact_answer:
             return fact_answer
