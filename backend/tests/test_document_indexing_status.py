@@ -35,6 +35,7 @@ async def test_document_processing_persists_indexing_and_review_states():
     session = MagicMock()
     session.get = AsyncMock(return_value=document)
     session.execute = AsyncMock()
+    session.scalar = AsyncMock(side_effect=[False, document_id, False])
     session.commit = AsyncMock()
     session.add = MagicMock()
 

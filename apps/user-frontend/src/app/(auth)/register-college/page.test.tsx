@@ -40,19 +40,19 @@ describe("college registration contact names", () => {
     const user = userEvent.setup();
     render(<UserRegisterCollegePage />);
 
-    await user.type(screen.getByPlaceholderText("e.g., Ahmedabad Institute of Technology"), "Test College");
-    await user.type(screen.getByPlaceholderText("e.g., aitindia.in or univ.edu.in"), "test.example.edu");
-    await user.type(screen.getByPlaceholderText("e.g., info@aitindia.in"), "contact@test.example.edu");
+    fireEvent.change(screen.getByPlaceholderText("e.g., Ahmedabad Institute of Technology"), { target: { value: "Test College" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g., aitindia.in or univ.edu.in"), { target: { value: "test.example.edu" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g., info@aitindia.in"), { target: { value: "contact@test.example.edu" } });
     await user.click(screen.getByRole("button", { name: /Next Step/ }));
     await user.click(screen.getByRole("button", { name: /Next Step/ }));
     await user.click(screen.getByRole("button", { name: /Next Step/ }));
 
     const contactName = screen.getByPlaceholderText("Enter contact person's full name") as HTMLInputElement;
     expect(contactName.value).toBe("");
-    await user.type(contactName, "College Contact Person");
-    await user.type(screen.getByPlaceholderText("admin@aitindia.in"), "contact@test.example.edu");
-    await user.type(screen.getByPlaceholderText("Min 8 characters"), "Password123");
-    await user.type(screen.getByPlaceholderText("Confirm password"), "Password123");
+    fireEvent.change(contactName, { target: { value: "College Contact Person" } });
+    fireEvent.change(screen.getByPlaceholderText("admin@aitindia.in"), { target: { value: "contact@test.example.edu" } });
+    fireEvent.change(screen.getByPlaceholderText("Min 8 characters"), { target: { value: "Password123" } });
+    fireEvent.change(screen.getByPlaceholderText("Confirm password"), { target: { value: "Password123" } });
     await user.click(screen.getByRole("button", { name: /Submit Registration/ }));
 
     await waitFor(() => {

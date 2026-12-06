@@ -8,7 +8,7 @@ services:
     dockerContext: backend
     healthCheckPath: /api/v1/health/ready
     numInstances: 1
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: "off"
     envVars:
       - fromGroup: college-chatbot-backend
 
@@ -19,7 +19,7 @@ services:
     rootDir: apps/user-frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: out
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: "off"
     envVars:
       - key: NEXT_OUTPUT
         value: export
@@ -39,7 +39,7 @@ services:
     rootDir: apps/admin-frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: out
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: "off"
     envVars:
       - key: NEXT_OUTPUT
         value: export
@@ -47,6 +47,26 @@ services:
         sync: false
       - key: NEXT_PUBLIC_USER_URL
         sync: false
+
+  - type: web
+    name: college-chatbot-worker
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: backend/Dockerfile
+    dockerContext: backend
+    dockerCommand: python -m app.worker_service
+    healthCheckPath: /health
+    numInstances: 1
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: college-chatbot-backend
+      - key: CELERY_WORKERS_ENABLED
+        value: "true"
+      - key: SEPARATE_WORKER_ENABLED
+        value: "true"
+      - key: SERVICE_HEALTH_PATH
+        value: /health
 
 envVarGroups:
   - name: college-chatbot-backend
@@ -57,6 +77,14 @@ envVarGroups:
         value: "false"
       - key: CELERY_WORKERS_ENABLED
         value: "false"
+      - key: CELERY_PUBLISHING_ENABLED
+        value: "true"
+      - key: SEPARATE_WORKER_ENABLED
+        value: "true"
+      - key: WORKER_WAKE_URL
+        sync: false
+      - key: WORKER_WAKE_SECRET
+        sync: false
       - key: ADMIN_FRONTEND_URL
         sync: false
       - key: USER_FRONTEND_URL

@@ -223,7 +223,8 @@ def _chat_env(*, chat_session, rag_result, college_header=None,
             patch("app.api.v1.chat.ChatRepository.get_session", get_session_mock), \
             patch("app.api.v1.chat.CollegeRepository.get_by_id", get_college_mock), \
             patch("app.api.v1.chat.answer_structured_question", new=AsyncMock(return_value=None)), \
-            patch("app.api.v1.chat.rag_service", rag_mock):
+            patch("app.api.v1.chat.rag_service", rag_mock), \
+            patch("app.api.v1.chat.should_sample_answer_quality", return_value=False):
         yield SimpleNamespace(
             log=log, set_rls=set_rls_mock, create=create_mock, update=update_mock,
             get_session=get_session_mock, get_college=get_college_mock, rag=rag_mock,
@@ -842,7 +843,10 @@ async def test_no_reliable_information_response_is_persisted():
 
 @pytest.mark.asyncio
 async def test_tenth_assistant_message_queues_conversation_summary(monkeypatch):
-    monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", True)
+    monkeypatch.setattr(settings, "CELERY_PUBLISHING_ENABLED", True)
+    # This test asserts summary scheduling only; avoid the independent
+    # probabilistic answer-quality producer changing the expected dispatch count.
+    monkeypatch.setattr("app.api.v1.chat.should_sample_answer_quality", lambda _message_id: False)
     college_id = uuid.uuid4()
     session_id = uuid.uuid4()
     chat_session = make_chat_session(college_id=college_id, user_id=None)
@@ -852,9 +856,8 @@ async def test_tenth_assistant_message_queues_conversation_summary(monkeypatch):
             rag_result=_rag_result(),
             assistant_count=10,
         ) as env,
-        patch(
-            "app.api.v1.chat.generate_conversation_summary_task.apply_async"
-        ) as enqueue_summary,
+        patch("app.services.durable_jobs.record_dispatch", new=AsyncMock(return_value=uuid.uuid4())) as record_dispatch,
+        patch("app.services.durable_jobs.publish_dispatch", new=AsyncMock(return_value="CELERY")) as publish,
     ):
         await send_chat_message(
             session_id,
@@ -865,10 +868,14 @@ async def test_tenth_assistant_message_queues_conversation_summary(monkeypatch):
             visitor_token=TEST_VISITOR_TOKEN,
         )
 
-    enqueue_summary.assert_called_once_with(
-        args=[str(college_id), str(session_id), 10],
-        countdown=5,
+    assert record_dispatch.await_count == 1
+    summary_dispatch = next(
+        call.kwargs for call in record_dispatch.await_args_list
+        if call.kwargs["task_name"] == "app.tasks.conversation_summary_tasks.generate_conversation_summary_task"
     )
+    assert summary_dispatch["args"] == [str(college_id), str(session_id), 10]
+    assert summary_dispatch["countdown"] == 5
+    publish.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

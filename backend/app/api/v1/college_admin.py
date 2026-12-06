@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.database.session import get_db, set_rls_context
@@ -41,9 +41,9 @@ from app.services.url_validator import (
     DomainBoundaryError,
 )
 from app.services.document_service import document_service
+from app.services.durable_jobs import lock_document_workflow
 from app.services.storage_service import document_storage_service
 from app.services.pdf_validator import PDFValidationError, PDFPasswordProtectedError
-from app.tasks.crawler_tasks import dispatch_crawl_job
 from app.tasks.document_tasks import dispatch_document_processing
 from app.tasks.knowledge_tasks import (
     dispatch_website_knowledge_processing,
@@ -108,10 +108,10 @@ logger = logging.getLogger(__name__)
 
 
 def _require_celery_workers() -> None:
-    if not settings.CELERY_WORKERS_ENABLED:
+    if not settings.CELERY_PUBLISHING_ENABLED:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="This operation requires a deployed Celery worker; background processing is disabled.",
+            detail="This operation requires a configured worker service; background processing is disabled.",
         )
 
 
@@ -783,8 +783,16 @@ async def start_crawl_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
 
     job = await repo.create_crawl_job(college.id, source_id, initiated_by_user_id=ctx.user.id)
-    # Dispatch only to the durable worker queue.
-    mode = dispatch_crawl_job(job.id, college.id, source.id, user_id=ctx.user.id)
+    from app.services.durable_jobs import record_dispatch, publish_dispatch
+    dispatch_id = await record_dispatch(
+        ctx.session, college_id=college.id,
+        task_name="app.tasks.crawler_tasks.run_website_crawl_job",
+        args=[str(job.id), str(college.id), str(source.id), str(ctx.user.id)],
+        queue="crawlers", dedupe_key=f"crawl:{job.id}",
+    )
+    # Job and dispatch record commit atomically before the worker can receive it.
+    await ctx.session.commit()
+    mode = await publish_dispatch(dispatch_id)
     if mode == "UNAVAILABLE":
         job.status = "FAILED"
         job.failure_reason = "The durable task queue is unavailable; crawling was not started."
@@ -821,7 +829,15 @@ async def trigger_source_crawl(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
 
     job = await repo.create_crawl_job(college.id, source_id, initiated_by_user_id=ctx.user.id)
-    mode = dispatch_crawl_job(job.id, college.id, source.id, user_id=ctx.user.id)
+    from app.services.durable_jobs import record_dispatch, publish_dispatch
+    dispatch_id = await record_dispatch(
+        ctx.session, college_id=college.id,
+        task_name="app.tasks.crawler_tasks.run_website_crawl_job",
+        args=[str(job.id), str(college.id), str(source.id), str(ctx.user.id)],
+        queue="crawlers", dedupe_key=f"crawl:{job.id}",
+    )
+    await ctx.session.commit()
+    mode = await publish_dispatch(dispatch_id)
     if mode == "UNAVAILABLE":
         job.status = "FAILED"
         job.failure_reason = "The durable task queue is unavailable; crawling was not started."
@@ -1224,9 +1240,16 @@ async def reprocess_document(
     doc.processing_status = "QUEUED"
     doc.failure_reason = None
     doc.updated_at = datetime.now(timezone.utc)
+    from app.services.durable_jobs import record_dispatch, publish_dispatch
+    dispatch_id = await record_dispatch(
+        ctx.session, college_id=college.id,
+        task_name="app.tasks.document_tasks.process_pdf_document_task",
+        args=[str(doc.id), str(college.id)], queue="documents",
+        dedupe_key=f"pdf-reprocess:{doc.id}:{doc.updated_at.isoformat()}",
+    )
     await ctx.session.commit()
 
-    mode = await dispatch_document_processing(doc.id, college.id)
+    mode = await publish_dispatch(dispatch_id)
     if mode == "UNAVAILABLE":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1257,13 +1280,35 @@ async def approve_document(
 ):
     """Marks document as COMPLETED and approves & publishes its extracted knowledge chunks."""
     college = ctx.college
+    if not await lock_document_workflow(
+        ctx.session, college.id, document_id, wait=False
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document work is in progress. Retry approval after processing completes.",
+        )
     repo = CollegeAdminRepository(ctx.session)
     doc = await repo.get_document(college.id, document_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
+    active_lease = await ctx.session.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM documents
+             WHERE id=:document_id AND college_id=:college_id
+               AND lease_owner IS NOT NULL AND lease_expires_at > NOW()
+        )
+    """), {"document_id": str(document_id), "college_id": str(college.id)})
+    if active_lease:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document work is in progress. Retry approval after processing completes.",
+        )
+
     doc.processing_status = "COMPLETED"
     doc.failure_reason = None
+    doc.lease_owner = None
+    doc.lease_expires_at = None
     doc.updated_at = datetime.now(timezone.utc)
 
     # Approve and publish all knowledge chunks associated with this document
@@ -1313,17 +1358,51 @@ async def bulk_approve_documents(
 ):
     """Marks all pending documents as COMPLETED and publishes their knowledge chunks."""
     college = ctx.college
-    docs_stmt = select(Document).where(
-        Document.college_id == college.id,
-        Document.processing_status.in_(["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]),
+    candidate_result = await ctx.session.execute(
+        select(Document.id).where(
+            Document.college_id == college.id,
+            Document.processing_status.in_(
+                ["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]
+            ),
+        ).order_by(Document.id)
     )
-    result = await ctx.session.execute(docs_stmt)
-    docs = result.scalars().all()
+    candidate_ids = list(candidate_result.scalars().all())
+    locked_ids = []
+    for candidate_id in candidate_ids:
+        if await lock_document_workflow(
+            ctx.session, college.id, candidate_id, wait=False
+        ):
+            locked_ids.append(candidate_id)
+
+    if locked_ids:
+        docs_stmt = (
+            select(Document)
+            .where(
+                Document.college_id == college.id,
+                Document.id.in_(locked_ids),
+                Document.processing_status.in_(
+                    ["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]
+                ),
+                or_(
+                    Document.lease_owner.is_(None),
+                    Document.lease_expires_at.is_(None),
+                    Document.lease_expires_at <= func.now(),
+                ),
+            )
+            .order_by(Document.id)
+            .with_for_update(skip_locked=True)
+        )
+        result = await ctx.session.execute(docs_stmt)
+        docs = result.scalars().all()
+    else:
+        docs = []
 
     doc_ids = [d.id for d in docs]
     for d in docs:
         d.processing_status = "COMPLETED"
         d.failure_reason = None
+        d.lease_owner = None
+        d.lease_expires_at = None
         d.updated_at = datetime.now(timezone.utc)
 
     chunks_count = 0
@@ -2004,7 +2083,7 @@ async def trigger_knowledge_processing(
         )
     _require_celery_workers()
     if source_type in ("WEBSITE", "OFFICIAL_WEBSITE"):
-        mode = dispatch_website_knowledge_processing(
+        mode = await dispatch_website_knowledge_processing(
             college_id=college.id,
             page_ids=[req.source_id] if req.source_id else None,
         )
@@ -2019,7 +2098,7 @@ async def trigger_knowledge_processing(
             data={"mode": mode, "source_id": str(req.source_id)},
         )
     elif source_type in ("DOCUMENT", "PDF"):
-        mode = dispatch_document_knowledge_processing(
+        mode = await dispatch_document_knowledge_processing(
             college_id=college.id,
             document_id=req.source_id,
         )

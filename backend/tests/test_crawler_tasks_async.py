@@ -144,8 +144,12 @@ def test_run_website_crawl_job_failure_propagates_and_retries():
         retry_calls.append((exc, countdown))
         raise FakeRetry("retry scheduled") from exc
 
+    def fail_async(coro):
+        coro.close()
+        raise RuntimeError("crawl execution blew up")
+
     with (
-        patch("app.tasks.crawler_tasks.run_async", side_effect=RuntimeError("crawl execution blew up")),
+        patch("app.tasks.crawler_tasks.run_async", side_effect=fail_async),
         # Replace the async method with a *sync* MagicMock so calling it does not
         # create an un-awaited coroutine (the mocked run_async raises before any
         # await would happen).
@@ -181,13 +185,15 @@ def test_run_website_crawl_job_surfaces_service_failure_without_retry():
 
     failure_result = {"success": False, "error": "College tenant not found"}
 
+    async def fail_without_retry(*_args, **_kwargs):
+        return failure_result
+
     def must_not_retry(exc, countdown):
         raise AssertionError("service-level failure must not be retried") from exc
 
     with (
-        patch("app.tasks.crawler_tasks.run_async", return_value=failure_result),
-        # Sync MagicMock so no un-awaited coroutine is created.
-        patch.object(crawler_tasks.crawler_service, "execute_crawl_job", new=MagicMock()),
+        patch("app.tasks.crawler_tasks.run_async", side_effect=asyncio.run),
+        patch.object(crawler_tasks.crawler_service, "execute_crawl_job", side_effect=fail_without_retry),
         patch.object(crawler_tasks.run_website_crawl_job, "retry", side_effect=must_not_retry),
     ):
         result = crawler_tasks.run_website_crawl_job.run(

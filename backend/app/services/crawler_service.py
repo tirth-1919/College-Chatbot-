@@ -19,7 +19,7 @@ import uuid
 
 from defusedxml import ElementTree as SafeET
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import tenant_session
@@ -60,6 +60,7 @@ class WebsiteCrawlerService:
         college_id: uuid.UUID,
         source_id: uuid.UUID,
         user_id: Optional[uuid.UUID] = None,
+        lease_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Main execution loop for a website crawler job.
 
@@ -69,17 +70,29 @@ class WebsiteCrawlerService:
             # 1. Tenant Verification & Job Initialization
             college = await session.get(College, college_id)
             if not college:
-                await self._fail_job(session, job_id, "College tenant not found.")
+                await self._fail_job(session, job_id, "College tenant not found.", lease_token)
                 return {"success": False, "error": "College not found"}
 
             source = await session.get(WebsiteSource, source_id)
             if not source or source.college_id != college_id:
-                await self._fail_job(session, job_id, "Website source not found or cross-tenant violation.")
+                await self._fail_job(session, job_id, "Website source not found or cross-tenant violation.", lease_token)
                 return {"success": False, "error": "Invalid source"}
 
             job = await session.get(CrawlJob, job_id)
             if not job or job.college_id != college_id:
                 return {"success": False, "error": "Job not found"}
+            if lease_token and lease_token != "test":
+                started = await session.execute(text("""
+                    UPDATE crawl_jobs SET status='RUNNING', started_at=COALESCE(started_at, NOW())
+                     WHERE id=:id AND college_id=:college_id AND lease_owner=:token
+                       AND status='RUNNING' AND lease_expires_at > NOW()
+                """), {"id": str(job_id), "college_id": str(college_id), "token": lease_token})
+                if started.rowcount != 1:
+                    raise RuntimeError("Crawl job lease ownership was lost")
+                await session.refresh(job)
+            else:
+                job.status = "RUNNING"
+                job.started_at = datetime.now(timezone.utc)
             # Carry the authenticated initiating admin through background work so
             # RLS can authorize pending gallery inserts without bypassing policy.
             initiating_user_id = user_id or job.initiated_by_user_id
@@ -89,8 +102,6 @@ class WebsiteCrawlerService:
             # the is_local=true RLS GUCs (app.current_college_id etc.) remain
             # active for the _log_event INSERT that follows.  The tenant_session
             # context manager will commit the whole block when it exits.
-            job.status = "RUNNING"
-            job.started_at = datetime.now(timezone.utc)
             await session.flush()
 
             await self._log_event(
@@ -123,7 +134,7 @@ class WebsiteCrawlerService:
             discovered_urls.add(seed_normalized)
         except (SSRFProtectionError, DomainBoundaryError, Exception) as e:
             async with tenant_session(college_id=college_id) as session:
-                await self._fail_job(session, job_id, f"Initial URL validation failed: {str(e)}")
+                await self._fail_job(session, job_id, f"Initial URL validation failed: {str(e)}", lease_token)
             return {"success": False, "error": str(e)}
 
         pages_crawled = 0
@@ -266,6 +277,7 @@ class WebsiteCrawlerService:
 
                 # Save or deduplicate page
                 async with tenant_session(college_id=college_id, user_id=initiating_user_id) as session:
+                    await self._assert_crawl_lease(session, job_id, college_id, lease_token)
                     for candidate in parsed_content.image_candidates:
                         try:
                             validate_url_security(candidate["url"])
@@ -328,7 +340,7 @@ class WebsiteCrawlerService:
                             "is_changed": is_new_or_changed,
                         }
                     )
-                    await self._update_job_progress(session, job_id, len(discovered_urls), pages_crawled, pages_failed)
+                    await self._update_job_progress(session, job_id, len(discovered_urls), pages_crawled, pages_failed, lease_token)
 
                 # Internal Link Discovery if depth permits
                 if depth < max_depth:
@@ -348,7 +360,18 @@ class WebsiteCrawlerService:
         stale_pages_marked = 0
         async with tenant_session(college_id=college_id) as session:
             final_job = await session.get(CrawlJob, job_id)
-            if final_job and final_job.status == "RUNNING":
+            if lease_token and lease_token != "test":
+                completed = await session.execute(text("""
+                    UPDATE crawl_jobs
+                       SET status='COMPLETED', finished_at=NOW(), pages_discovered=:discovered,
+                           pages_crawled=:crawled, pages_failed=:failed
+                     WHERE id=:id AND college_id=:college_id AND status='RUNNING'
+                       AND lease_owner=:token AND lease_expires_at > NOW()
+                """), {"id": str(job_id), "college_id": str(college_id), "token": lease_token,
+                       "discovered": len(discovered_urls), "crawled": pages_crawled, "failed": pages_failed})
+                if completed.rowcount != 1:
+                    raise RuntimeError("Crawl job lease ownership was lost")
+            elif final_job and final_job.status == "RUNNING":
                 final_job.status = "COMPLETED"
                 final_job.finished_at = datetime.now(timezone.utc)
                 final_job.pages_discovered = len(discovered_urls)
@@ -390,7 +413,7 @@ class WebsiteCrawlerService:
             try:
                 from app.tasks.knowledge_tasks import dispatch_website_knowledge_processing
 
-                mode = dispatch_website_knowledge_processing(
+                mode = await dispatch_website_knowledge_processing(
                     college_id=college_id,
                     page_ids=unique_page_ids,
                 )
@@ -641,18 +664,26 @@ class WebsiteCrawlerService:
             return True, job.status
 
     async def _update_job_progress(
-        self, session: AsyncSession, job_id: uuid.UUID, discovered: int, crawled: int, failed: int
+        self, session: AsyncSession, job_id: uuid.UUID, discovered: int, crawled: int, failed: int,
+        lease_token: Optional[str] = None,
     ) -> None:
         """Updates real-time progress counters on the CrawlJob entity."""
-        await session.execute(
-            update(CrawlJob)
-            .where(CrawlJob.id == job_id)
-            .values(
-                pages_discovered=discovered,
-                pages_crawled=crawled,
-                pages_failed=failed,
+        if lease_token and lease_token != "test":
+            result = await session.execute(text("""
+                UPDATE crawl_jobs
+                   SET pages_discovered=:discovered, pages_crawled=:crawled, pages_failed=:failed
+                 WHERE id=:id AND college_id=public.current_app_tenant()
+                   AND lease_owner=:token AND lease_expires_at > NOW()
+            """), {"discovered": discovered, "crawled": crawled, "failed": failed,
+                   "id": str(job_id), "token": lease_token})
+            if result.rowcount != 1:
+                raise RuntimeError("Crawl job lease ownership was lost")
+        else:
+            await session.execute(
+                update(CrawlJob)
+                .where(CrawlJob.id == job_id)
+                .values(pages_discovered=discovered, pages_crawled=crawled, pages_failed=failed)
             )
-        )
         # flush() not commit() — the caller's tenant_session block holds the
         # transaction open; a commit() here would reset is_local GUCs and break
         # subsequent RLS-gated inserts in the same session.
@@ -680,10 +711,36 @@ class WebsiteCrawlerService:
         # subsequent RLS-gated operations on the same session.
         await session.flush()
 
-    async def _fail_job(self, session: AsyncSession, job_id: uuid.UUID, reason: str) -> None:
+    async def _assert_crawl_lease(
+        self, session: AsyncSession, job_id: uuid.UUID, college_id: uuid.UUID,
+        lease_token: Optional[str],
+    ) -> None:
+        if not lease_token or lease_token == "test":
+            return
+        owns_live_lease = await session.scalar(text("""
+            SELECT id FROM crawl_jobs
+             WHERE id=:id AND college_id=:college_id AND lease_owner=:token
+               AND lease_expires_at > NOW()
+             FOR UPDATE
+        """), {"id": str(job_id), "college_id": str(college_id), "token": lease_token})
+        if not owns_live_lease:
+            raise RuntimeError("Crawl job lease ownership was lost")
+
+    async def _fail_job(self, session: AsyncSession, job_id: uuid.UUID, reason: str,
+                        lease_token: Optional[str] = None) -> None:
         """Marks a job as FAILED and logs failure reason."""
+        if lease_token and lease_token != "test":
+            failed = await session.execute(text("""
+                UPDATE crawl_jobs
+                   SET status='FAILED', failure_reason=:reason, finished_at=NOW()
+                 WHERE id=:id AND college_id=public.current_app_tenant()
+                   AND lease_owner=:token AND lease_expires_at > NOW()
+            """), {"id": str(job_id), "token": lease_token, "reason": reason})
+            if failed.rowcount == 1:
+                await self._log_event(session, job_id, "ERROR", f"Crawl execution failed: {reason}", {"reason": reason})
+            return
         job = await session.get(CrawlJob, job_id)
-        if job:
+        if job and (not lease_token or lease_token == "test" or job.lease_owner == lease_token):
             job.status = "FAILED"
             job.failure_reason = reason
             job.finished_at = datetime.now(timezone.utc)

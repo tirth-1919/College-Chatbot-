@@ -4,6 +4,7 @@ Tests the complete upload pipeline, storage interaction, broker failure handling
 and signed URL generation for PDF documents.
 """
 
+import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
@@ -368,24 +369,18 @@ async def test_get_document_details_missing_storage_returns_null_url():
         assert download_url is None
 
 
-# Test 7: dispatch_document_processing — broker down → document status set to FAILED, error logged
+# Test 7: dispatch_document_processing — broker down → durable intent remains pending
 @pytest.mark.asyncio
-async def test_dispatch_document_processing_broker_down_sets_failed():
-    """Verify that when Celery broker is down, dispatch marks document as FAILED."""
-    from app.tasks.document_tasks import dispatch_document_processing, process_pdf_document_task
+async def test_dispatch_document_processing_broker_down_remains_pending():
+    """Verify Redis failure does not make a persisted PDF job terminally failed."""
+    from app.tasks.document_tasks import dispatch_document_processing
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
 
-    with (
-        patch.object(process_pdf_document_task, "delay", side_effect=Exception("Broker unavailable")),
-        patch("app.tasks.document_tasks._mark_document_failed", new_callable=AsyncMock) as mock_mark_failed,
-    ):
+    with patch("app.services.durable_jobs.queue_durable_task", new=AsyncMock(return_value="PENDING")):
         mode = await dispatch_document_processing(document_id, college_id)
-
-        # The dispatch should attempt to mark document as FAILED
-        assert mode == "UNAVAILABLE"
-        mock_mark_failed.assert_called_once()
+    assert mode == "PENDING"
 
 
 # Test 8: Import smoke test — from app.tasks.celery_app import celery_app succeeds
@@ -451,58 +446,29 @@ async def test_upload_pdf_document_signed_url_failure_does_not_crash():
         assert download_url is None
 
 
-# Test 11a: broker failure → FAILED status is set before dispatch returns (not fire-and-forget)
+# Test 11a: broker failure leaves the durable outbox record pending for reconciliation.
 @pytest.mark.asyncio
-async def test_dispatch_broker_failure_sets_failed_synchronously():
-    """FAILED status is written (awaited) during dispatch, not via ensure_future.
-
-    dispatch_document_processing is async and directly awaits _mark_document_failed
-    so the update completes before the function returns.  This covers both the
-    synchronous and async caller paths.
-    """
-    from app.tasks.document_tasks import dispatch_document_processing, process_pdf_document_task
+async def test_dispatch_broker_failure_leaves_document_retryable():
+    """Redis failure must leave the persisted dispatch intent retryable."""
+    from app.tasks.document_tasks import dispatch_document_processing
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
-    calls: list[tuple] = []
-
-    async def recording_mark_failed(doc_id, col_id, reason):
-        # Confirm tenant isolation — only the correct IDs are used.
-        assert doc_id == document_id
-        assert col_id == college_id
-        calls.append((doc_id, col_id, reason))
-
-    with (
-        patch.object(process_pdf_document_task, "delay", side_effect=Exception("broker down")),
-        patch("app.tasks.document_tasks._mark_document_failed", side_effect=recording_mark_failed),
-    ):
-        # dispatch is async; await confirms the update completes before we return.
+    with patch("app.services.durable_jobs.queue_durable_task", new=AsyncMock(return_value="PENDING")):
         mode = await dispatch_document_processing(document_id, college_id)
 
-    assert mode == "UNAVAILABLE"
-    assert len(calls) == 1, f"Expected _mark_document_failed called once; got {len(calls)}"
-    assert calls[0][0] == document_id
-    assert calls[0][1] == college_id
-    assert "durable task queue is unavailable" in calls[0][2]
+    assert mode == "PENDING"
 
 
-# Test 11b: Celery task retry — FAILED is set between retries, PROCESSING restored when retry begins
-def test_celery_task_sets_failed_before_retry():
-    """Before each retry, process_pdf_document_task calls _run_mark_failed_sync.
-
-    This ensures the document is not stuck in PROCESSING if the worker dies
-    after a retry is scheduled but before it executes.
-
-    Uses process_pdf_document_task.run() which injects the real task self
-    automatically; self.retry is patched to simulate a retry being raised.
-    """
-    from app.tasks.document_tasks import process_pdf_document_task
+# Test 11b: retryable failures remain claimable and are not marked FAILED.
+def test_celery_task_keeps_document_claimable_before_retry():
+    from app.tasks.document_tasks import document_service, process_pdf_document_task
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
     mark_calls: list[tuple] = []
 
-    def recording_sync(doc_id, col_id, reason):
+    def recording_sync(doc_id, col_id, reason, lease_token=None):
         mark_calls.append((doc_id, col_id, reason))
 
     class FakeRetry(Exception):
@@ -511,22 +477,20 @@ def test_celery_task_sets_failed_before_retry():
     def fake_retry(exc, countdown):
         raise FakeRetry("retry") from exc
 
+    async def fail_processing(**_):
+        raise RuntimeError("simulated processing failure")
+
     with (
         patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
-        patch(
-            "app.tasks.document_tasks.run_async",
-            side_effect=RuntimeError("simulated processing failure"),
-        ),
+        patch("app.tasks.document_tasks.settings.ENVIRONMENT", "test"),
+        patch("app.tasks.document_tasks.run_async", side_effect=asyncio.run),
+        patch.object(document_service, "execute_document_processing", side_effect=fail_processing),
         patch.object(process_pdf_document_task, "retry", side_effect=fake_retry),
     ):
         with pytest.raises(FakeRetry):
             process_pdf_document_task.run(str(document_id), str(college_id))
 
-    # _run_mark_failed_sync must have been called once with the correct IDs
-    assert len(mark_calls) == 1
-    assert mark_calls[0][0] == document_id
-    assert mark_calls[0][1] == college_id
-    assert "Task execution error" in mark_calls[0][2]
+    assert mark_calls == []
 
 
 # Test 11c: task exhausts retries → document ends in FAILED with failure_reason set
@@ -540,31 +504,34 @@ def test_celery_task_exhausted_retries_ends_in_failed():
     Uses process_pdf_document_task.run() so the real task self is in scope;
     self.retry is patched to simulate MaxRetriesExceededError on last attempt.
     """
-    from app.tasks.document_tasks import process_pdf_document_task
-    from celery.exceptions import MaxRetriesExceededError
+    from app.tasks.document_tasks import document_service, process_pdf_document_task
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
     mark_calls: list[tuple] = []
 
-    def recording_sync(doc_id, col_id, reason):
+    def recording_sync(doc_id, col_id, reason, lease_token=None):
         mark_calls.append((doc_id, col_id, reason))
 
-    def fake_retry_exhausted(exc, countdown):
-        raise MaxRetriesExceededError("max retries exceeded") from exc
+    async def fail_processing(**_):
+        raise RuntimeError("persistent processing error")
 
-    with (
-        patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
-        patch(
-            "app.tasks.document_tasks.run_async",
-            side_effect=Exception("persistent processing error"),
-        ),
-        patch.object(process_pdf_document_task, "retry", side_effect=fake_retry_exhausted),
-    ):
-        with pytest.raises(MaxRetriesExceededError):
-            process_pdf_document_task.run(str(document_id), str(college_id))
+    process_pdf_document_task.push_request(retries=2)
+    try:
+        with (
+            patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
+            patch(
+                "app.tasks.document_tasks.run_async",
+                side_effect=asyncio.run,
+            ),
+            patch.object(document_service, "execute_document_processing", side_effect=fail_processing),
+        ):
+            with pytest.raises(RuntimeError, match="persistent processing error"):
+                process_pdf_document_task.run(str(document_id), str(college_id))
+    finally:
+        process_pdf_document_task.pop_request()
 
-    # Confirm FAILED was set with a failure_reason before MaxRetriesExceededError propagated
+    # Confirm terminal FAILED transition is requested only once retry budget is exhausted.
     assert len(mark_calls) == 1, f"Expected 1 call to _run_mark_failed_sync, got {len(mark_calls)}"
     assert mark_calls[0][0] == document_id
     assert mark_calls[0][1] == college_id
@@ -616,44 +583,22 @@ def test_run_async_uses_single_persistent_loop_across_calls():
 # Test 11d: dispatch_document_processing called from an async context (running loop)
 # This directly tests the FastAPI route handler path where the event loop is running.
 @pytest.mark.asyncio
-async def test_dispatch_broker_failure_from_async_context_sets_failed():
-    """FAILED status is set correctly when dispatch_document_processing is awaited
-    from an async FastAPI-style context (a running event loop).
-
-    Previously _run_mark_failed_sync called loop.run_until_complete() on the
-    already-running loop, which always raises RuntimeError and silently dropped
-    the FAILED update.  The fix makes dispatch_document_processing async so it
-    can await _mark_document_failed directly — no loop nesting required.
-    """
+async def test_dispatch_broker_failure_from_async_context_retains_outbox_intent():
+    """An async API caller leaves Redis failures retryable in the durable outbox."""
     import asyncio
-    from app.tasks.document_tasks import dispatch_document_processing, process_pdf_document_task
+    from app.tasks.document_tasks import dispatch_document_processing
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
-    mark_failed_calls: list[tuple] = []
-
-    async def recording_mark_failed(doc_id, col_id, reason):
-        assert col_id == college_id, "Tenant isolation violated"
-        mark_failed_calls.append((doc_id, col_id, reason))
 
     # Confirm we are inside a running loop (simulates the FastAPI route handler context)
     loop = asyncio.get_running_loop()
     assert loop.is_running()
 
-    with (
-        patch.object(process_pdf_document_task, "delay", side_effect=Exception("broker down")),
-        patch("app.tasks.document_tasks._mark_document_failed", side_effect=recording_mark_failed),
-    ):
-        # Await dispatch from within the running loop — previously broke with RuntimeError.
+    with patch("app.services.durable_jobs.queue_durable_task", new=AsyncMock(return_value="PENDING")):
         mode = await dispatch_document_processing(document_id, college_id)
 
-    assert mode == "UNAVAILABLE"
-    assert len(mark_failed_calls) == 1, (
-        f"Expected _mark_document_failed to be called once; got {len(mark_failed_calls)}"
-    )
-    assert mark_failed_calls[0][0] == document_id
-    assert mark_failed_calls[0][1] == college_id
-    assert "durable task queue is unavailable" in mark_failed_calls[0][2]
+    assert mode == "PENDING"
 
 
 # Test 11: reprocess_document — missing storage object → 200 with download_url: null, no exception
@@ -703,6 +648,8 @@ async def test_reprocess_document_missing_storage_returns_null_url():
 
     with (
         patch.object(settings, "CELERY_WORKERS_ENABLED", True),
+        patch("app.services.durable_jobs.record_dispatch", new=AsyncMock(return_value=uuid.uuid4())),
+        patch("app.services.durable_jobs.publish_dispatch", new=AsyncMock(return_value="PENDING")),
         patch.object(CollegeAdminRepository, "get_document", new_callable=AsyncMock, return_value=mock_doc),
         patch("app.api.v1.college_admin.dispatch_document_processing", return_value="CELERY"),
         patch.object(

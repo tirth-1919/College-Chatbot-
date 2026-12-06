@@ -1,6 +1,5 @@
 """Scheduled recrawling of active, approved college website sources."""
 
-import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,8 +14,8 @@ from app.models.user import User
 from app.models.website import CrawlJob, WebsiteSource
 from app.repositories.college_admin_repository import CollegeAdminRepository
 from app.tasks.celery_app import celery_app
-from app.tasks.crawler_tasks import run_website_crawl_job
 from app.tasks.document_tasks import run_async
+from app.services.durable_jobs import record_dispatch, reconcile_dispatches
 
 logger = logging.getLogger("college_chatbot.tasks.website_reindex")
 _SYSTEM_ACTOR_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -134,18 +133,21 @@ async def _schedule_due_website_crawls(now: datetime) -> int:
                 source.id,
                 initiated_by_user_id=admin_id,
             )
-            await asyncio.to_thread(
-                run_website_crawl_job.apply_async,
+            await record_dispatch(
+                session, college_id=college_id,
+                task_name="app.tasks.crawler_tasks.run_website_crawl_job",
                 args=[
                     str(job.id),
                     str(college_id),
                     str(source.id),
                     str(admin_id),
                 ],
-                countdown=30,
+                queue="crawlers", dedupe_key=f"scheduled-crawl:{job.id}", countdown=30,
             )
             queued_count += 1
 
+    # Rows and dispatch records committed together before any broker operation.
+    await reconcile_dispatches(publish_limit=25)
     logger.info("Queued %s scheduled website crawls.", queued_count)
     return queued_count
 

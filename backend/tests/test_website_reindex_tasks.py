@@ -73,7 +73,6 @@ async def test_due_source_queues_under_its_college_admin_identity(monkeypatch):
 
     repository = MagicMock()
     repository.create_crawl_job = AsyncMock(return_value=job)
-    apply_async = MagicMock(return_value="queued")
     set_context = AsyncMock()
     monkeypatch.setattr(website_reindex_tasks, "tenant_session", tenant_session)
     monkeypatch.setattr(website_reindex_tasks, "set_rls_context", set_context)
@@ -82,11 +81,10 @@ async def test_due_source_queues_under_its_college_admin_identity(monkeypatch):
         "CollegeAdminRepository",
         MagicMock(return_value=repository),
     )
-    monkeypatch.setattr(
-        website_reindex_tasks.run_website_crawl_job,
-        "apply_async",
-        apply_async,
-    )
+    record_dispatch = AsyncMock(return_value=uuid4())
+    reconcile_dispatches = AsyncMock(return_value={"published": 1})
+    monkeypatch.setattr(website_reindex_tasks, "record_dispatch", record_dispatch)
+    monkeypatch.setattr(website_reindex_tasks, "reconcile_dispatches", reconcile_dispatches)
 
     queued = await website_reindex_tasks._schedule_due_website_crawls(
         datetime(2026, 6, 17, tzinfo=timezone.utc)
@@ -107,15 +105,17 @@ async def test_due_source_queues_under_its_college_admin_identity(monkeypatch):
         "user_id": admin_id,
         "is_super_admin": False,
     }
-    apply_async.assert_called_once_with(
-        args=[
+    record_dispatch.assert_awaited_once()
+    assert record_dispatch.await_args.args[0] is session
+    assert record_dispatch.await_args.kwargs["task_name"] == "app.tasks.crawler_tasks.run_website_crawl_job"
+    assert record_dispatch.await_args.kwargs["args"] == [
             str(job.id),
             str(college_id),
             str(source_id),
             str(admin_id),
-        ],
-        countdown=30,
-    )
+        ]
+    assert record_dispatch.await_args.kwargs["countdown"] == 30
+    reconcile_dispatches.assert_awaited_once_with(publish_limit=25)
     active_job_query = str(session.execute.await_args_list[3].args[0])
     assert "crawl_jobs.college_id" in active_job_query
     assert "crawl_jobs.source_id" in active_job_query
@@ -155,30 +155,22 @@ async def test_active_crawl_is_not_queued_again(monkeypatch):
     async def tenant_session(**kwargs):
         yield session
 
-    apply_async = MagicMock()
     monkeypatch.setattr(website_reindex_tasks, "tenant_session", tenant_session)
     monkeypatch.setattr(
         website_reindex_tasks,
         "set_rls_context",
         AsyncMock(),
     )
-    monkeypatch.setattr(
-        website_reindex_tasks,
-        "CollegeAdminRepository",
-        MagicMock(),
-    )
-    monkeypatch.setattr(
-        website_reindex_tasks.run_website_crawl_job,
-        "apply_async",
-        apply_async,
-    )
+    monkeypatch.setattr(website_reindex_tasks, "CollegeAdminRepository", MagicMock())
+    monkeypatch.setattr(website_reindex_tasks, "record_dispatch", AsyncMock())
+    monkeypatch.setattr(website_reindex_tasks, "reconcile_dispatches", AsyncMock())
 
     queued = await website_reindex_tasks._schedule_due_website_crawls(
         datetime(2026, 6, 17, tzinfo=timezone.utc)
     )
 
     assert queued == 0
-    apply_async.assert_not_called()
+    website_reindex_tasks.record_dispatch.assert_not_awaited()
     assert len(session.execute.await_args_list) == 4
 
 

@@ -44,6 +44,17 @@ def isolate_pipeline_tests_from_managed_pattern_storage(monkeypatch):
 def _result_with_scalar(value):
     result = MagicMock()
     result.scalar_one_or_none.return_value = value
+    result.scalar_one.return_value = True
+    return result
+
+
+def _result_with_document_state(status, lease_owner, lease_active):
+    result = MagicMock()
+    result.one_or_none.return_value = SimpleNamespace(
+        processing_status=status,
+        lease_owner=lease_owner,
+        lease_active=lease_active,
+    )
     return result
 
 
@@ -82,6 +93,7 @@ async def test_document_indexing_uses_extracted_page_fields_and_stages_fact_and_
         college_id=college_id,
         original_filename="AIT Prospectus.pdf",
         title="AIT Prospectus",
+        processing_status="INDEXING",
     )
     page = SimpleNamespace(
         id=uuid.uuid4(),
@@ -106,13 +118,17 @@ async def test_document_indexing_uses_extracted_page_fields_and_stages_fact_and_
     session = MagicMock()
     session.execute = AsyncMock(
         side_effect=[
+            _result_with_scalar(True),
+            _result_with_document_state("INDEXING", "live-token", True),
             _result_with_scalar(document),
             _result_with_rows([page]),
             _result_with_rows([]),
             _result_with_scalar(None),
+            SimpleNamespace(rowcount=1),
         ]
     )
     session.commit = AsyncMock()
+    session.rollback = AsyncMock()
 
     with (
         patch(
@@ -128,6 +144,7 @@ async def test_document_indexing_uses_extracted_page_fields_and_stages_fact_and_
             college_id=college_id,
             document_id=document_id,
             session=session,
+            lease_token="live-token",
         )
 
     assert result == {
@@ -151,7 +168,86 @@ async def test_document_indexing_uses_extracted_page_fields_and_stages_fact_and_
     assert fact.college_id == college_id
     assert fact.source_id == document_id
     assert fact.verification_status == "PENDING"
+    fence_sql, fence_params = session.execute.await_args_list[-1].args
+    assert "lease_owner=:lease_token" in str(fence_sql)
+    assert "lease_expires_at > NOW()" in str(fence_sql)
+    assert fence_params["lease_token"] == "live-token"
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_document_indexing_rolls_back_staged_results_after_lease_loss():
+    college_id = uuid.uuid4()
+    document_id = uuid.uuid4()
+    document = SimpleNamespace(
+        id=document_id,
+        college_id=college_id,
+        original_filename="AIT Prospectus.pdf",
+        title="AIT Prospectus",
+        processing_status="INDEXING",
+    )
+    page = SimpleNamespace(
+        id=uuid.uuid4(),
+        college_id=college_id,
+        page_number=1,
+        extracted_text=(
+            "Applicants must submit the completed form with the required academic records."
+        ),
+        ocr_applied=False,
+    )
+    processed_chunk = SimpleNamespace(
+        chunk_text="Applicants must submit the completed form with the required academic records.",
+        content_hash="content-hash",
+        category="ADMISSIONS",
+        heading="Admission Requirements",
+        metadata={},
+    )
+    session = MagicMock()
+    session.execute = AsyncMock(
+        side_effect=[
+            _result_with_scalar(True),
+            _result_with_document_state("INDEXING", "expired-token", True),
+            _result_with_scalar(document),
+            _result_with_rows([page]),
+            _result_with_rows([]),
+            _result_with_scalar(None),
+            SimpleNamespace(rowcount=0),
+        ]
+    )
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    with (
+        patch(
+            "app.services.knowledge_service.chunker_service.chunk_content",
+            return_value=[processed_chunk],
+        ),
+        patch(
+            "app.services.knowledge_service.embedding_service.get_embedding",
+            new=AsyncMock(return_value=[0.25] * 768),
+        ) as embed,
+        patch(
+            "app.services.knowledge_service.classifier_service.classify_text",
+            return_value=("ADMISSIONS", None, None),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="Document lease ownership was lost"):
+            await KnowledgeService().process_document_pages(
+                college_id=college_id,
+                document_id=document_id,
+                session=session,
+                lease_token="expired-token",
+            )
+
+    embed.assert_awaited_once()
+    assert session.add.call_count == 2
+    fence_sql, fence_params = session.execute.await_args_list[-1].args
+    assert "lease_owner=:lease_token" in str(fence_sql)
+    assert fence_params["college_id"] == str(college_id)
+    assert fence_params["document_id"] == str(document_id)
+    assert fence_params["lease_token"] == "expired-token"
+    session.commit.assert_not_awaited()
+    session.rollback.assert_awaited_once()
 
 
 def test_pdf_processor_extracts_real_page_text_headings_and_table_cells():
@@ -203,17 +299,23 @@ async def test_document_processing_saves_ordered_paragraphs_and_indexes_before_r
     )
     initial_session = MagicMock()
     initial_session.get = AsyncMock(return_value=document)
+    initial_session.scalar = AsyncMock(return_value=False)
+    initial_session.execute = AsyncMock()
     initial_session.commit = AsyncMock()
     page_session = MagicMock()
     page_session.execute = AsyncMock()
+    page_session.scalar = AsyncMock(return_value=document_id)
     page_session.get = AsyncMock(return_value=document)
     page_session.commit = AsyncMock()
     indexing_status_session = MagicMock()
     indexing_status_session.get = AsyncMock(return_value=document)
+    indexing_status_session.scalar = AsyncMock(return_value=False)
+    indexing_status_session.execute = AsyncMock()
     indexing_status_session.commit = AsyncMock()
     indexing_session = MagicMock()
     final_session = MagicMock()
     final_session.get = AsyncMock(return_value=document)
+    final_session.execute = AsyncMock()
     final_session.commit = AsyncMock()
     sessions = [
         initial_session,
@@ -286,9 +388,13 @@ async def test_empty_pdf_extraction_marks_document_failed_not_reviewable():
     )
     initial_session = MagicMock()
     initial_session.get = AsyncMock(return_value=document)
+    initial_session.scalar = AsyncMock(return_value=False)
+    initial_session.execute = AsyncMock()
     initial_session.commit = AsyncMock()
     failed_session = MagicMock()
     failed_session.get = AsyncMock(return_value=document)
+    failed_session.scalar = AsyncMock(return_value=False)
+    failed_session.execute = AsyncMock()
     failed_session.commit = AsyncMock()
     sessions = [initial_session, failed_session]
 

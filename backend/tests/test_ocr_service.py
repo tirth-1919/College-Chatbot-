@@ -38,6 +38,27 @@ def test_unavailable_ocr_returns_no_extracted_text(monkeypatch):
     assert result["error"] == "Tesseract OCR executable not found on host system."
 
 
+def test_tesseract_calls_are_bounded_by_timeout(monkeypatch):
+    import app.services.ocr_service as ocr_module
+
+    image_to_string = Mock(return_value="recognized text")
+    image_to_data = Mock(return_value={"conf": [90]})
+    pytesseract = SimpleNamespace(
+        image_to_string=image_to_string,
+        image_to_data=image_to_data,
+        Output=SimpleNamespace(DICT="dict"),
+    )
+    monkeypatch.setitem(sys.modules, "pytesseract", pytesseract)
+    engine = TesseractOCREngine()
+    monkeypatch.setattr(engine, "_tesseract_available", True)
+
+    result = engine.process_image(object())
+
+    assert result["error"] is None
+    assert image_to_string.call_args.kwargs["timeout"] == ocr_module.OCR_CALL_TIMEOUT_SECONDS
+    assert image_to_data.call_args.kwargs["timeout"] == ocr_module.OCR_CALL_TIMEOUT_SECONDS
+
+
 def test_tesseract_can_use_explicit_local_executable(monkeypatch, tmp_path):
     executable = tmp_path / "tesseract.exe"
     executable.write_bytes(b"test-only executable placeholder")

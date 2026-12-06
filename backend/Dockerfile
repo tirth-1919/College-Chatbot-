@@ -35,6 +35,7 @@ COPY --from=builder /root/.local /home/appuser/.local
 ENV PATH="/home/appuser/.local/bin:$PATH"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV SERVICE_HEALTH_PATH=/api/v1/health
 
 # Copy source code with appropriate permissions
 COPY --chown=appuser:appgroup . /app
@@ -48,6 +49,6 @@ EXPOSE 8000
 # Container liveness check (API container serves HTTP on 8000; Celery worker
 # containers override this via compose, since they serve no HTTP port)
 HEALTHCHECK --interval=20s --timeout=5s --start-period=15s --retries=3 \
-  CMD curl -f "http://localhost:${PORT:-8000}/api/v1/health" || exit 1
+    CMD curl -f "http://localhost:${PORT:-8000}${SERVICE_HEALTH_PATH}" || exit 1
 
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-1} --proxy-headers --forwarded-allow-ips '*'"]

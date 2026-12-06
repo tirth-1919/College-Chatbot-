@@ -11,6 +11,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    environmentOptions: { jsdom: { url: "http://localhost" } },
+    setupFiles: ["./src/test-utils/browser-storage.ts"],
     globals: true,
     clearMocks: true,
   },

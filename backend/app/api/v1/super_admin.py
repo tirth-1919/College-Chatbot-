@@ -1370,7 +1370,7 @@ async def get_health_metrics(
                 if db_ok
                 and storage_ok
                 and celery_health["redis"] == "CONNECTED"
-                and celery_health["worker_status"] == "CONNECTED"
+                and celery_health["worker_status"] in {"CONNECTED", "PROCESSING", "DISABLED"}
                 and celery_health["beat_status"] == "CONNECTED"
                 else "DEGRADED"
             ),
@@ -1402,6 +1402,7 @@ async def get_health_metrics(
             celery_workers={
                 "status": celery_health["worker_status"],
                 "workers_online": celery_health["workers_online"],
+                "active_tasks": celery_health["active_tasks"],
                 "beat_status": celery_health["beat_status"],
             },
             smtp={"status": "NOT CONFIGURED" if not smtp_configured else "NOT VERIFIED"},

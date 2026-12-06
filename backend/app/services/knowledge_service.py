@@ -10,7 +10,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import select, and_, update
+from sqlalchemy import select, and_, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.knowledge import KnowledgeChunk, KnowledgeReview, ExtractedFact
 from app.models.website import WebsitePage
@@ -199,8 +199,33 @@ class KnowledgeService:
         college_id: uuid.UUID,
         document_id: uuid.UUID,
         session: AsyncSession,
+        lease_token: Optional[str] = None,
     ) -> Dict[str, int]:
         """Ingests OCR and PDF pages into staged knowledge chunks."""
+        from app.services.durable_jobs import lock_document_workflow
+
+        await lock_document_workflow(session, college_id, document_id)
+        document_state = await session.execute(text("""
+            SELECT processing_status, lease_owner,
+                   lease_expires_at > NOW() AS lease_active
+              FROM documents
+             WHERE id=:document_id AND college_id=:college_id
+        """), {"document_id": str(document_id), "college_id": str(college_id)})
+        document_row = document_state.one_or_none()
+        if not document_row or document_row.processing_status != "INDEXING":
+            await session.rollback()
+            raise RuntimeError("Document is no longer available for indexing")
+        if lease_token:
+            owns_live_lease = (
+                document_row.lease_owner == lease_token
+                and document_row.lease_active
+            )
+        else:
+            owns_live_lease = not document_row.lease_active
+        if not owns_live_lease:
+            await session.rollback()
+            raise RuntimeError("Document lease ownership was lost before indexing")
+
         doc_stmt = select(Document).where(
             and_(Document.college_id == college_id, Document.id == document_id)
         )
@@ -337,6 +362,36 @@ class KnowledgeService:
 
         if not chunks_created and not chunks_skipped:
             raise ValueError(f"Document {document_id} contains no usable knowledge chunks.")
+
+        if lease_token:
+            from app.services.durable_jobs import LEASE_SECONDS
+
+            fenced = await session.execute(text("""
+                UPDATE documents
+                   SET processing_status='PENDING_REVIEW',
+                       lease_expires_at=NOW() + (:seconds * INTERVAL '1 second'),
+                       last_heartbeat_at=NOW()
+                 WHERE id=:document_id AND college_id=:college_id
+                   AND processing_status='INDEXING'
+                   AND lease_owner=:lease_token AND lease_expires_at > NOW()
+            """), {"seconds": LEASE_SECONDS, "document_id": str(document_id),
+                   "college_id": str(college_id), "lease_token": lease_token})
+        else:
+            fenced = await session.execute(text("""
+                UPDATE documents
+                   SET processing_status='PENDING_REVIEW',
+                       lease_owner=NULL, lease_expires_at=NULL,
+                       last_heartbeat_at=NOW()
+                 WHERE id=:document_id AND college_id=:college_id
+                   AND processing_status='INDEXING'
+                   AND (lease_owner IS NULL OR lease_expires_at IS NULL
+                        OR lease_expires_at <= NOW())
+            """), {"document_id": str(document_id), "college_id": str(college_id)})
+        if fenced.rowcount != 1:
+            await session.rollback()
+            if lease_token:
+                raise RuntimeError("Document lease ownership was lost during indexing")
+            raise RuntimeError("Document state changed during indexing")
 
         await session.commit()
         return {

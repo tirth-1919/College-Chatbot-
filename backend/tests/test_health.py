@@ -116,6 +116,7 @@ async def test_readiness_worker_false_when_no_workers_respond():
 async def test_readiness_worker_true_when_worker_responds(monkeypatch):
     """Celery ping returns a non-empty dict → worker: true in readiness response."""
     monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", True)
+    monkeypatch.setattr(settings, "SEPARATE_WORKER_ENABLED", True)
     mock_celery = MagicMock()
     # ping() returning a dict with at least one entry means a worker replied.
     mock_celery.control.ping.return_value = {"celery@worker1": {"ok": "pong"}}
@@ -145,11 +146,19 @@ async def test_readiness_worker_true_when_worker_responds(monkeypatch):
         async def _fake_mget(keys):
             return [b"1234" for _ in keys]
 
+        async def _fake_zcard(_key):
+            return 0
+
+        async def _fake_zremrangebyscore(_key, _minimum, _maximum):
+            return 0
+
         mock_redis_instance = MagicMock()
         mock_redis_instance.ping = _fake_ping
         mock_redis_instance.aclose = _fake_aclose
         mock_redis_instance.smembers = _fake_smembers
         mock_redis_instance.mget = _fake_mget
+        mock_redis_instance.zcard = _fake_zcard
+        mock_redis_instance.zremrangebyscore = _fake_zremrangebyscore
         mock_redis_factory.return_value = mock_redis_instance
 
         try:
@@ -167,6 +176,49 @@ async def test_readiness_worker_true_when_worker_responds(monkeypatch):
         assert data["checks"]["worker"] is True
         assert response.status_code == 200
         assert data["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_readiness_prunes_expired_active_tasks_before_reporting_processing(monkeypatch):
+    from app.tasks.worker_health import ACTIVE_TASKS_KEY, ACTIVE_TASK_TTL_SECONDS
+
+    monkeypatch.setattr(settings, "SEPARATE_WORKER_ENABLED", True)
+    mock_session = MagicMock()
+    mock_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=1)))
+
+    async def override_get_db():
+        yield mock_session
+
+    previous_db_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
+    client = MagicMock()
+    client.ping = AsyncMock(return_value=True)
+    client.aclose = AsyncMock()
+    client.smembers = AsyncMock(return_value={b"worker:1234"})
+    client.mget = AsyncMock(return_value=[b"1234"])
+    client.zremrangebyscore = AsyncMock(return_value=1)
+    client.zcard = AsyncMock(return_value=0)
+    client.ttl = AsyncMock(return_value=1)
+    with (
+        patch("redis.asyncio.from_url", return_value=client),
+        patch("app.api.v1.health.document_storage_service.check_health", return_value=True),
+    ):
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+                response = await http.get("/api/v1/health/ready")
+        finally:
+            if previous_db_override is None:
+                app.dependency_overrides.pop(get_db, None)
+            else:
+                app.dependency_overrides[get_db] = previous_db_override
+
+    assert response.status_code == 200
+    assert response.json()["checks"]["worker_status"] == "CONNECTED"
+    client.zremrangebyscore.assert_awaited_once()
+    key, minimum, maximum = client.zremrangebyscore.await_args.args
+    assert key == ACTIVE_TASKS_KEY
+    assert minimum == 0
+    assert maximum < __import__("time").time() - ACTIVE_TASK_TTL_SECONDS + 1
 
 
 @pytest.mark.asyncio
@@ -199,6 +251,7 @@ async def test_readiness_reports_storage_unavailable_instead_of_hardcoding_ready
 @pytest.mark.asyncio
 async def test_readiness_allows_workerless_mode_when_core_dependencies_are_ready(monkeypatch):
     monkeypatch.setattr(settings, "CELERY_WORKERS_ENABLED", False)
+    monkeypatch.setattr(settings, "SEPARATE_WORKER_ENABLED", False)
     mock_session = MagicMock()
     mock_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=1)))
 

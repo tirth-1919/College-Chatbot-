@@ -56,6 +56,11 @@ class Document(Base, UUIDPrimaryKeyMixin):
     ocr_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True, unique=True)
+    lease_owner: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Relationships
     college: Mapped["College"] = relationship("College", back_populates="documents")

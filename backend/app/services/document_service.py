@@ -9,12 +9,13 @@ PostgreSQL RLS policies for the college tenant scope.
 """
 
 from datetime import datetime, timezone
+import asyncio
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import tenant_session
@@ -114,6 +115,13 @@ class DocumentProcessingService:
                 )
                 session.add(doc)
                 await session.flush()
+                from app.services.durable_jobs import record_dispatch
+                await record_dispatch(
+                    session, college_id=college_id,
+                    task_name="app.tasks.document_tasks.process_pdf_document_task",
+                    args=[str(doc_id), str(college_id)], queue="documents",
+                    dedupe_key=f"pdf:{doc_id}",
+                )
 
             return doc, False
         except Exception:
@@ -143,16 +151,39 @@ class DocumentProcessingService:
         self,
         document_id: uuid.UUID,
         college_id: uuid.UUID,
+        lease_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Background execution unit: extracts pages, tables, and applies OCR where needed."""
         async with tenant_session(college_id=college_id) as session:
+            if lease_token is None:
+                from app.services.durable_jobs import lock_document_workflow
+
+                await lock_document_workflow(session, college_id, document_id)
             doc = await session.get(Document, document_id)
             if not doc or doc.college_id != college_id:
                 logger.error("Processing aborted: Document %s not found for tenant %s", document_id, college_id)
                 return {"success": False, "error": "Document not found."}
-
-            doc.processing_status = "PROCESSING"
-            doc.updated_at = datetime.now(timezone.utc)
+            if lease_token:
+                claimed = await session.execute(text("""
+                    UPDATE documents SET processing_status='PROCESSING', updated_at=NOW()
+                     WHERE id=:id AND college_id=:college_id AND lease_owner=:token
+                       AND lease_expires_at > NOW()
+                """), {"id": str(document_id), "college_id": str(college_id), "token": lease_token})
+                if claimed.rowcount != 1:
+                    raise RuntimeError("Document lease ownership was lost")
+                await session.refresh(doc)
+            else:
+                active_lease = await session.scalar(text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM documents
+                         WHERE id=:id AND college_id=:college_id
+                           AND lease_owner IS NOT NULL AND lease_expires_at > NOW()
+                    )
+                """), {"id": str(document_id), "college_id": str(college_id)})
+                if doc.processing_status == "COMPLETED" or active_lease:
+                    raise RuntimeError("Document is no longer available for processing")
+                doc.processing_status = "PROCESSING"
+                doc.updated_at = datetime.now(timezone.utc)
             await session.commit()
 
         try:
@@ -160,7 +191,8 @@ class DocumentProcessingService:
             file_bytes = await document_storage_service.get_file_bytes(college_id, doc.storage_path)
 
             # 2. Extract text, tables, and OCR
-            extraction_res = pdf_processor.process_pdf(
+            extraction_res = await asyncio.to_thread(
+                pdf_processor.process_pdf,
                 file_bytes=file_bytes,
                 original_filename=doc.original_filename,
                 enable_ocr=True,
@@ -177,6 +209,28 @@ class DocumentProcessingService:
 
             # 3. Save page records into database
             async with tenant_session(college_id=college_id) as session:
+                from app.services.durable_jobs import lock_document_workflow
+
+                await lock_document_workflow(session, college_id, document_id)
+                if lease_token:
+                    live_owner = await session.scalar(text("""
+                        SELECT id FROM documents
+                         WHERE id=:id AND college_id=:college_id AND lease_owner=:token
+                           AND lease_expires_at > NOW()
+                         FOR UPDATE
+                    """), {"id": str(document_id), "college_id": str(college_id), "token": lease_token})
+                    if not live_owner:
+                        raise RuntimeError("Document lease ownership was lost")
+                else:
+                    live_owner = await session.scalar(text("""
+                        SELECT id FROM documents
+                         WHERE id=:id AND college_id=:college_id
+                           AND processing_status <> 'COMPLETED'
+                           AND (lease_owner IS NULL OR lease_expires_at IS NULL
+                                OR lease_expires_at <= NOW())
+                    """), {"id": str(document_id), "college_id": str(college_id)})
+                    if not live_owner:
+                        raise RuntimeError("Document is no longer available for processing")
                 # Clear any existing pages if reprocessing
                 await session.execute(
                     delete(DocumentPage).where(DocumentPage.document_id == document_id)
@@ -218,11 +272,24 @@ class DocumentProcessingService:
                 # Update document header
                 doc_record = await session.get(Document, document_id)
                 if doc_record:
-                    doc_record.title = title
-                    doc_record.total_pages = total_pages
-                    doc_record.ocr_applied = ocr_applied
-                    doc_record.extraction_method = "PYMUPDF+TESSERACT" if ocr_applied else "PYMUPDF"
-                    doc_record.updated_at = now
+                    if lease_token:
+                        header_update = await session.execute(text("""
+                            UPDATE documents
+                               SET title=:title, total_pages=:total_pages, ocr_applied=:ocr_applied,
+                                   extraction_method=:extraction_method, updated_at=NOW()
+                             WHERE id=:id AND college_id=:college_id AND lease_owner=:token
+                               AND lease_expires_at > NOW()
+                        """), {"title": title, "total_pages": total_pages, "ocr_applied": ocr_applied,
+                               "extraction_method": "PYMUPDF+TESSERACT" if ocr_applied else "PYMUPDF",
+                               "id": str(document_id), "college_id": str(college_id), "token": lease_token})
+                        if header_update.rowcount != 1:
+                            raise RuntimeError("Document lease ownership was lost")
+                    else:
+                        doc_record.title = title
+                        doc_record.total_pages = total_pages
+                        doc_record.ocr_applied = ocr_applied
+                        doc_record.extraction_method = "PYMUPDF+TESSERACT" if ocr_applied else "PYMUPDF"
+                        doc_record.updated_at = now
 
                 await session.commit()
 
@@ -230,29 +297,59 @@ class DocumentProcessingService:
             # are staged for review; publication remains an explicit admin action.
             from app.services.knowledge_service import knowledge_service
 
-            async with tenant_session(college_id=college_id) as session:
-                doc_record = await session.get(Document, document_id)
-                if doc_record:
-                    doc_record.processing_status = "INDEXING"
-                    doc_record.updated_at = datetime.now(timezone.utc)
-                    await session.commit()
+            if lease_token:
+                from app.tasks.document_tasks import _mark_document_processing_status
+                if not await _mark_document_processing_status(document_id, college_id, lease_token, "INDEXING"):
+                    raise RuntimeError("Document lease ownership was lost")
+            else:
+                async with tenant_session(college_id=college_id) as session:
+                    from app.services.durable_jobs import lock_document_workflow
+
+                    await lock_document_workflow(session, college_id, document_id)
+                    doc_record = await session.get(Document, document_id)
+                    active_lease = await session.scalar(text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM documents
+                             WHERE id=:id AND college_id=:college_id
+                               AND lease_owner IS NOT NULL AND lease_expires_at > NOW()
+                        )
+                    """), {"id": str(document_id), "college_id": str(college_id)})
+                    if (
+                        doc_record
+                        and doc_record.processing_status != "COMPLETED"
+                        and not active_lease
+                    ):
+                        doc_record.processing_status = "INDEXING"
+                        doc_record.updated_at = datetime.now(timezone.utc)
+                        await session.commit()
+                    else:
+                        raise RuntimeError("Document is no longer available for indexing")
 
             async with tenant_session(college_id=college_id) as session:
                 indexing_result = await knowledge_service.process_document_pages(
                     college_id=college_id,
                     document_id=document_id,
                     session=session,
+                    lease_token=lease_token,
                 )
             if not indexing_result["chunks_created"] and not indexing_result["chunks_skipped"]:
                 raise ValueError("PDF indexing produced no usable knowledge chunks.")
 
-            async with tenant_session(college_id=college_id) as session:
-                doc_record = await session.get(Document, document_id)
-                if doc_record:
-                    doc_record.processing_status = "PENDING_REVIEW"
-                    doc_record.failure_reason = None
-                    doc_record.updated_at = datetime.now(timezone.utc)
-                    await session.commit()
+            if lease_token:
+                from app.tasks.document_tasks import _mark_document_processing_status
+                if not await _mark_document_processing_status(document_id, college_id, lease_token, "PENDING_REVIEW"):
+                    raise RuntimeError("Document lease ownership was lost")
+            else:
+                async with tenant_session(college_id=college_id) as session:
+                    from app.services.durable_jobs import lock_document_workflow
+
+                    await lock_document_workflow(session, college_id, document_id)
+                    doc_record = await session.get(Document, document_id)
+                    if doc_record and doc_record.processing_status == "INDEXING":
+                        doc_record.processing_status = "PENDING_REVIEW"
+                        doc_record.failure_reason = None
+                        doc_record.updated_at = datetime.now(timezone.utc)
+                        await session.commit()
 
             logger.info(
                 "Document %s successfully processed. Total pages: %s (OCR applied: %s)",
@@ -275,13 +372,36 @@ class DocumentProcessingService:
 
         except Exception as exc:
             logger.error("Document processing failed for %s: %s", document_id, str(exc), exc_info=True)
-            async with tenant_session(college_id=college_id) as session:
-                doc_record = await session.get(Document, document_id)
-                if doc_record:
-                    doc_record.processing_status = "FAILED"
-                    doc_record.failure_reason = str(exc)
-                    doc_record.updated_at = datetime.now(timezone.utc)
-                    await session.commit()
+            # A worker-owned attempt keeps PROCESSING and lets Celery retry it;
+            # only direct/legacy invocations without a fencing token are
+            # terminal here. This preserves the historical service contract
+            # without prematurely marking retryable jobs FAILED.
+            if lease_token is None:
+                try:
+                    async with tenant_session(college_id=college_id) as session:
+                        from app.services.durable_jobs import lock_document_workflow
+
+                        await lock_document_workflow(session, college_id, document_id)
+                        failed_doc = await session.get(Document, document_id)
+                        active_lease = await session.scalar(text("""
+                            SELECT EXISTS (
+                                SELECT 1 FROM documents
+                                 WHERE id=:id AND college_id=:college_id
+                                   AND lease_owner IS NOT NULL AND lease_expires_at > NOW()
+                            )
+                        """), {"id": str(document_id), "college_id": str(college_id)})
+                        if (
+                            failed_doc
+                            and failed_doc.college_id == college_id
+                            and failed_doc.processing_status != "COMPLETED"
+                            and not active_lease
+                        ):
+                            failed_doc.processing_status = "FAILED"
+                            failed_doc.failure_reason = str(exc)
+                            failed_doc.updated_at = datetime.now(timezone.utc)
+                            await session.commit()
+                except Exception:
+                    logger.exception("Could not mark direct document processing failure for %s", document_id)
 
             return {"success": False, "error": str(exc)}
 

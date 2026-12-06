@@ -20,6 +20,7 @@ WINDOWS_TESSERACT_PATHS = [
     r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
     os.path.expanduser(r"~\AppData\Local\Programs\Tesseract-OCR\tesseract.exe"),
 ]
+OCR_CALL_TIMEOUT_SECONDS = 60
 
 
 class TesseractOCREngine:
@@ -91,11 +92,16 @@ class TesseractOCREngine:
             Output = getattr(pytesseract, "Output")
 
             # 1. Extract plain text
-            text = pytesseract.image_to_string(pil_image, lang=target_lang)
+            text = pytesseract.image_to_string(
+                pil_image, lang=target_lang, timeout=OCR_CALL_TIMEOUT_SECONDS
+            )
             text_clean = text.strip()
 
             # 2. Extract confidence scores
-            data = pytesseract.image_to_data(pil_image, lang=target_lang, output_type=Output.DICT)
+            data = pytesseract.image_to_data(
+                pil_image, lang=target_lang, output_type=Output.DICT,
+                timeout=OCR_CALL_TIMEOUT_SECONDS,
+            )
             confidences = [
                 float(c) for c in data.get("conf", [])
                 if isinstance(c, (int, float, str)) and float(c) > 0

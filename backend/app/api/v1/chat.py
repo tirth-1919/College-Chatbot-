@@ -895,37 +895,52 @@ async def send_chat_message(
         )
 
     assistant_message_count = await chat_repo.count_assistant_messages(session_id)
-    if settings.CELERY_WORKERS_ENABLED and assistant_message_count >= 10 and assistant_message_count % 10 == 0:
+    pending_dispatches = []
+    if settings.CELERY_PUBLISHING_ENABLED and assistant_message_count >= 10 and assistant_message_count % 10 == 0:
         try:
-            generate_conversation_summary_task.apply_async(
+            from app.services.durable_jobs import record_dispatch
+            pending_dispatches.append(await record_dispatch(
+                session, college_id=chat_session.college_id,
+                task_name="app.tasks.conversation_summary_tasks.generate_conversation_summary_task",
                 args=[
                     str(chat_session.college_id),
                     str(session_id),
                     assistant_message_count,
                 ],
-                countdown=5,
-            )
+                queue=None, countdown=5, dedupe_key=f"summary:{session_id}:{assistant_message_count}",
+            ))
         except Exception:
             logger.exception(
                 "Could not enqueue conversation summary for session %s.",
                 session_id,
             )
 
-    if settings.CELERY_WORKERS_ENABLED and should_sample_answer_quality(saved_assistant_msg.id):
+    if settings.CELERY_PUBLISHING_ENABLED and should_sample_answer_quality(saved_assistant_msg.id):
         try:
-            evaluate_answer_quality_task.apply_async(
+            from app.services.durable_jobs import record_dispatch
+            pending_dispatches.append(await record_dispatch(
+                session, college_id=chat_session.college_id,
+                task_name="app.tasks.answer_quality_tasks.evaluate_answer_quality_task",
                 args=[
                     str(chat_session.college_id),
                     str(session_id),
                     str(saved_assistant_msg.id),
                 ],
-                countdown=5,
-            )
+                queue=None, countdown=5, dedupe_key=f"answer-quality:{saved_assistant_msg.id}",
+            ))
         except Exception:
             logger.exception(
                 "Could not enqueue sampled answer-quality evaluation for message %s.",
                 saved_assistant_msg.id,
             )
+
+    if pending_dispatches:
+        # Chat writes and their asynchronous follow-up intents become visible
+        # atomically before either is published to Redis.
+        await session.commit()
+        from app.services.durable_jobs import publish_dispatch
+        for dispatch_id in pending_dispatches:
+            await publish_dispatch(dispatch_id)
 
     return APIResponse(
         success=True,

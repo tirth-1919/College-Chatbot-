@@ -314,6 +314,10 @@ export default function SystemHealthPage() {
               </span>
             </div>
             <div className="py-2.5 flex justify-between">
+              <span className="text-[#A1A1AA]">Active Tasks:</span>
+              <span className="font-mono text-[#F5F5F5]">{data.celery_workers.active_tasks ?? 0}</span>
+            </div>
+            <div className="py-2.5 flex justify-between">
               <span className="text-[#A1A1AA]">Thread Concurrency:</span>
               <span className="font-mono text-[#F5F5F5]">
                 Not reported

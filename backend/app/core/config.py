@@ -201,7 +201,22 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
+    # Local execution, publication and the separately hosted worker are distinct
+    # concerns. Keep the legacy switch as the local-worker switch.
     CELERY_WORKERS_ENABLED: bool = True
+    CELERY_PUBLISHING_ENABLED: bool = True
+    SEPARATE_WORKER_ENABLED: bool = True
+    # Optional control-plane connection used by the API to wake the separate
+    # Render Web Service that supervises Celery. It is deliberately opt-in so
+    # local and existing deployments retain their current behavior.
+    WORKER_WAKE_URL: Optional[str] = None
+    WORKER_WAKE_SECRET: Optional[SecretStr] = None
+    WORKER_HTTP_PORT: int = Field(
+        default_factory=lambda: int(os.getenv("PORT") or os.getenv("WORKER_HTTP_PORT") or "8000")
+    )
+    WORKER_SHUTDOWN_TIMEOUT_SECONDS: int = 30
+    WORKER_STARTUP_GRACE_SECONDS: int = Field(default=45, ge=5, le=300)
+    PDF_PROCESSING_TIMEOUT_SECONDS: float = Field(default=900, gt=0, le=3600)
 
     # AI Configuration
     AI_PROVIDER_CALLS_ENABLED: bool = True
