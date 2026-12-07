@@ -52,6 +52,8 @@ def _start_worker() -> bool:
         "app.tasks.celery_app:celery_app",
         "worker",
         "--beat",
+        "--schedule=/app/celerybeat/celerybeat-schedule",
+        "--queues=celery,crawlers,documents",
         "--loglevel=INFO",
         "--pool=solo",
         "--concurrency=1",

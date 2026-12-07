@@ -400,6 +400,22 @@ async def test_postgres_reconciler_backfills_pending_crawl_before_publication():
         assert len(matching) == 1
         assert matching[0].args[0] == "app.tasks.crawler_tasks.run_website_crawl_job"
         assert matching[0].kwargs["task_id"]
+        assert matching[0].kwargs["queue"] == "crawlers"
+
+        # Reconciliation must not create another dispatch while the original
+        # stable-ID publication is active.
+        with patch("app.tasks.celery_app.celery_app.send_task") as second_send:
+            await reconcile_dispatches(publish_limit=100)
+        assert not any(
+            call.kwargs.get("args", [None])[0] == str(job_id)
+            for call in second_send.call_args_list
+        )
+        async with admin_engine.connect() as connection:
+            dispatch_count = await connection.scalar(text("""
+                SELECT count(*) FROM public.durable_task_outbox
+                 WHERE task_args->>0=:job_id
+            """), {"job_id": str(job_id)})
+        assert dispatch_count == 1
     finally:
         async with admin_engine.begin() as connection:
             await connection.execute(text("DELETE FROM public.crawl_jobs WHERE id=:id"), {"id": job_id})

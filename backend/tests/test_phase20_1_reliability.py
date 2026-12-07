@@ -149,8 +149,9 @@ async def test_persisted_intent_remains_pending_when_broker_never_recovers():
 async def test_reconciler_uses_stable_id_for_publish_ack_crash_recovery(monkeypatch):
     from app.services import durable_jobs
     dispatch_id = uuid.uuid4()
-    rows = [{"id": dispatch_id, "college_id": uuid.uuid4(), "task_name": "a.task",
-             "task_args": [], "queue_name": "documents", "lease_token": "fence",
+    rows = [{"id": dispatch_id, "college_id": uuid.uuid4(),
+             "task_name": "app.tasks.crawler_tasks.run_website_crawl_job",
+             "task_args": [], "queue_name": "crawlers", "lease_token": "fence",
              "attempts": 1, "countdown_seconds": 0}]
     session = _Session()
     calls = []
@@ -162,11 +163,63 @@ async def test_reconciler_uses_stable_id_for_publish_ack_crash_recovery(monkeypa
         result = await durable_jobs.reconcile_dispatches()
     assert result["published"] == 1
     assert send.call_args.kwargs["task_id"] == str(dispatch_id)
+    assert send.call_args.kwargs["queue"] == "crawlers"
     assert send.call_args.kwargs["headers"] == {
         "durable_outbox": True,
         "durable_college_id": str(rows[0]["college_id"]),
     }
     assert any("lease_token=:token" in sql for sql, _ in session.statements)
+
+
+@pytest.mark.asyncio
+async def test_pending_crawl_recovery_is_tenant_scoped_and_dispatch_deduplicated(monkeypatch):
+    from app.services import durable_jobs
+
+    college_id, job_id, source_id, user_id = (uuid.uuid4() for _ in range(4))
+    statements = []
+    session_calls = []
+
+    class Rows:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+    class RecoverySession:
+        async def execute(self, statement, params=None):
+            sql = str(statement)
+            params = params or {}
+            statements.append((sql, params))
+            if "FROM worker_reconciliation_tenants" in sql:
+                return Rows([SimpleNamespace(college_id=college_id)])
+            if "FROM crawl_jobs j" in sql:
+                return Rows([SimpleNamespace(
+                    id=job_id, college_id=college_id, source_id=source_id,
+                    initiated_by_user_id=user_id,
+                )])
+            if "FROM documents d" in sql:
+                return Rows([])
+            if "INSERT INTO durable_task_outbox" in sql:
+                return SimpleNamespace(rowcount=1)
+            raise AssertionError(f"Unexpected recovery query: {sql}")
+
+    @asynccontextmanager
+    async def worker_session(tenant_id=None):
+        session_calls.append(tenant_id)
+        yield RecoverySession()
+
+    monkeypatch.setattr(durable_jobs, "_worker_session", worker_session)
+    assert await durable_jobs._backfill_legacy_pending_jobs() == 1
+    assert await durable_jobs._backfill_legacy_pending_jobs() == 1
+
+    inserts = [(sql, params) for sql, params in statements if "INSERT INTO durable_task_outbox" in sql]
+    assert len(inserts) == 2
+    assert all(params["dedupe_key"] == f"crawl-reconcile:{job_id}" for _, params in inserts)
+    assert all("ON CONFLICT (college_id, dedupe_key) DO NOTHING" in sql for sql, _ in inserts)
+    assert all(params["college_id"] == str(college_id) for _, params in inserts)
+    assert session_calls == [None, college_id, None, college_id]
+    assert not any("INSERT INTO crawl_jobs" in sql for sql, _ in statements)
 
 
 def test_duplicate_delivery_is_rejected_before_task_business_logic():
@@ -515,6 +568,34 @@ def test_supervisor_starts_only_one_celery_beat_child(monkeypatch):
     launch.assert_called_once()
     command = launch.call_args.args[0]
     assert command.count("--beat") == 1
+    assert "--schedule=/app/celerybeat/celerybeat-schedule" in command
+    assert "--queues=celery,crawlers,documents" in command
+
+
+def test_beat_schedule_initializes_in_a_writable_location(tmp_path):
+    from celery.beat import PersistentScheduler
+    from app.tasks.celery_app import celery_app
+
+    schedule_file = tmp_path / "celerybeat-schedule"
+    scheduler = PersistentScheduler(
+        app=celery_app,
+        schedule_filename=str(schedule_file),
+    )
+    try:
+        scheduler.setup_schedule()
+        assert schedule_file.exists()
+        assert "daily-website-reindex-check" in scheduler.schedule
+    finally:
+        scheduler.close()
+
+
+def test_worker_subscribes_to_every_configured_task_route():
+    from app.tasks.celery_app import celery_app
+
+    subscribed = {"celery", "crawlers", "documents"}
+    routes = celery_app.conf.task_routes
+    assert routes["app.tasks.crawler_tasks.*"]["queue"] in subscribed
+    assert routes["app.tasks.document_tasks.*"]["queue"] in subscribed
 
 
 def test_render_worker_uses_render_port_and_matching_health_paths():
@@ -526,6 +607,7 @@ def test_render_worker_uses_render_port_and_matching_health_paths():
     assert "healthCheckPath: /health" in render
     assert "WORKER_HTTP_PORT" not in render
     assert "${PORT:-8000}" in dockerfile
+    assert "mkdir -p /app/celerybeat && chown appuser:appgroup /app/celerybeat" in dockerfile
     assert "port=settings.WORKER_HTTP_PORT" in config
 
 
