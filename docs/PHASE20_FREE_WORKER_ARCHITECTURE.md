@@ -99,6 +99,10 @@ used by the worker FastAPI listener and the Docker health check; local
 development falls back to `WORKER_HTTP_PORT` (8001 in the examples) or 8000.
 The API health path remains `/api/v1/health/ready`.
 
+The worker health listener reads `WORKER_HTTP_HOST`. Direct local runs default
+to loopback; the Docker image sets the container-network bind required for
+Render health probes to reach `/health`.
+
 The worker child subscribes to the default `celery` queue plus the routed
 `crawlers` and `documents` queues. A registered task and a healthy Redis
 heartbeat do not prove that the worker is consuming the queue to which a

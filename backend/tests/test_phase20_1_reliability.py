@@ -598,6 +598,20 @@ def test_worker_subscribes_to_every_configured_task_route():
     assert routes["app.tasks.document_tasks.*"]["queue"] in subscribed
 
 
+def test_worker_http_server_uses_configured_host_and_port(monkeypatch):
+    from app import worker_service
+
+    host = "0.0.0.0"
+    port = 8123
+    monkeypatch.setattr(worker_service.settings, "WORKER_HTTP_HOST", host)
+    monkeypatch.setattr(worker_service.settings, "WORKER_HTTP_PORT", port)
+
+    with patch("uvicorn.run") as run:
+        worker_service.main()
+
+    run.assert_called_once_with(worker_service.app, host=host, port=port)
+
+
 def test_render_worker_uses_render_port_and_matching_health_paths():
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
@@ -607,8 +621,10 @@ def test_render_worker_uses_render_port_and_matching_health_paths():
     assert "healthCheckPath: /health" in render
     assert "WORKER_HTTP_PORT" not in render
     assert "${PORT:-8000}" in dockerfile
+    assert "ENV WORKER_HTTP_HOST=0.0.0.0" in dockerfile
     assert "mkdir -p /app/celerybeat && chown appuser:appgroup /app/celerybeat" in dockerfile
     assert "port=settings.WORKER_HTTP_PORT" in config
+    assert "host=settings.WORKER_HTTP_HOST" in config
 
 
 def test_worker_health_processing_state_uses_active_task_evidence(monkeypatch):

@@ -37,6 +37,9 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV SERVICE_HEALTH_PATH=/api/v1/health
 
+# Render's health probes reach the worker through the container network.
+ENV WORKER_HTTP_HOST=0.0.0.0
+
 # Copy source code with appropriate permissions
 COPY --chown=appuser:appgroup . /app
 
