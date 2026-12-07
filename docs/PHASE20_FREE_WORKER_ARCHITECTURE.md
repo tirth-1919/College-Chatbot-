@@ -99,6 +99,18 @@ used by the worker FastAPI listener and the Docker health check; local
 development falls back to `WORKER_HTTP_PORT` (8001 in the examples) or 8000.
 The API health path remains `/api/v1/health/ready`.
 
+The worker health listener reads `WORKER_HTTP_HOST`. Direct local runs default
+to loopback; the Docker image sets the container-network bind required for
+Render health probes to reach `/health`.
+
+The worker child subscribes to the default `celery` queue plus the routed
+`crawlers` and `documents` queues. A registered task and a healthy Redis
+heartbeat do not prove that the worker is consuming the queue to which a
+producer published. The embedded Beat scheduler uses the explicit
+`/app/celerybeat/celerybeat-schedule` path; the Docker image creates that
+directory owned by `appuser`, instead of relying on the default schedule file
+in the application working directory.
+
 Configure the API service with `CELERY_WORKERS_ENABLED=false`,
 `CELERY_PUBLISHING_ENABLED=true`, `SEPARATE_WORKER_ENABLED=true`, the shared
 database-app-role/RLS/Redis settings, and the worker wake URL/secret. Configure

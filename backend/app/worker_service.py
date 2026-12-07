@@ -52,6 +52,8 @@ def _start_worker() -> bool:
         "app.tasks.celery_app:celery_app",
         "worker",
         "--beat",
+        "--schedule=/app/celerybeat/celerybeat-schedule",
+        "--queues=celery,crawlers,documents",
         "--loglevel=INFO",
         "--pool=solo",
         "--concurrency=1",
@@ -232,7 +234,7 @@ def main() -> None:
 
     # Uvicorn owns SIGTERM/SIGINT and runs lifespan cleanup after its graceful
     # shutdown window; the Celery child is then drained before any forced kill.
-    uvicorn.run(app, host="0.0.0.0", port=settings.WORKER_HTTP_PORT)
+    uvicorn.run(app, host=settings.WORKER_HTTP_HOST, port=settings.WORKER_HTTP_PORT)
 
 
 if __name__ == "__main__":

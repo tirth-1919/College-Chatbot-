@@ -211,6 +211,10 @@ class Settings(BaseSettings):
     # local and existing deployments retain their current behavior.
     WORKER_WAKE_URL: Optional[str] = None
     WORKER_WAKE_SECRET: Optional[SecretStr] = None
+    WORKER_HTTP_HOST: str = Field(
+        default="127.0.0.1",
+        description="Worker health server bind address; set by the container image for network health probes.",
+    )
     WORKER_HTTP_PORT: int = Field(
         default_factory=lambda: int(os.getenv("PORT") or os.getenv("WORKER_HTTP_PORT") or "8000")
     )
