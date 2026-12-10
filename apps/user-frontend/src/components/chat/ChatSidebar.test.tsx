@@ -80,4 +80,39 @@ describe("ChatSidebar", () => {
     expect(screen.getByText("Today Hostel Query")).toBeTruthy();
     expect(screen.queryByText("Yesterday Fees Query")).toBeNull();
   });
+
+  it("renders a ChatGPT-style mini rail with New Chat, Search, and Profile when collapsed on desktop", () => {
+    const onNewSession = vi.fn();
+    const onToggleDesktopCollapse = vi.fn();
+
+    render(
+      <ChatSidebar
+        sessions={sessions}
+        collegeNames={{ c1: "AIT" }}
+        activeSessionId="s1"
+        onSelectSession={vi.fn()}
+        onNewSession={onNewSession}
+        showingArchivedSessions={false}
+        onToggleArchivedSessions={vi.fn()}
+        onRenameSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onRestoreSession={vi.fn()}
+        desktopCollapsed={true}
+        onToggleDesktopCollapse={onToggleDesktopCollapse}
+      />
+    );
+
+    const newChatBtn = screen.getByRole("button", { name: "New Chat" });
+    fireEvent.click(newChatBtn);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+
+    const profileBtn = screen.getByRole("button", { name: "Open profile menu" });
+    fireEvent.click(profileBtn);
+    expect(screen.getByText("Settings & Profile")).toBeTruthy();
+    expect(screen.getByText("Log out")).toBeTruthy();
+
+    const searchBtn = screen.getByRole("button", { name: "Search chats" });
+    fireEvent.click(searchBtn);
+    expect(onToggleDesktopCollapse).toHaveBeenCalledTimes(1);
+  });
 });

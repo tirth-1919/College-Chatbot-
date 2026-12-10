@@ -20,17 +20,17 @@
 }
 
 html.dark {
-  --bg-main: #09090B;
-  --bg-sidebar: #111114;
-  --bg-panel: #18181B;
-  --bg-elevated: #18181B;
-  --bg-input: #1F1F23;
-  --border-color: #27272A;
+  --bg-main: #000000;
+  --bg-sidebar: #0D0D10;
+  --bg-panel: #141418;
+  --bg-elevated: #18181C;
+  --bg-input: #1A1A1F;
+  --border-color: #27272D;
   --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
   --text-muted: #71717A;
-  --hover-subtle: #27272A;
-  --code-bg: #18181B;
+  --hover-subtle: #232329;
+  --code-bg: #141418;
   --accent-primary: #6366F1;
   --accent-hover: #4F46E5;
   --accent-soft: rgba(99, 102, 241, 0.14);

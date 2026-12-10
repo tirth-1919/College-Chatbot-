@@ -27,6 +27,7 @@ import {
   LogOut,
   BookmarkCheck,
   PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 
 interface ChatSidebarProps {
@@ -118,6 +119,15 @@ export function ChatSidebar({
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [pendingSearchFocus, setPendingSearchFocus] = useState(false);
+
+  useEffect(() => {
+    if (!desktopCollapsed && pendingSearchFocus) {
+      setPendingSearchFocus(false);
+      searchInputRef.current?.focus();
+    }
+  }, [desktopCollapsed, pendingSearchFocus]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -173,13 +183,222 @@ export function ChatSidebar({
           mobileOpen
             ? "flex fixed inset-y-0 left-0 z-[70] w-[min(19rem,calc(100vw-2.5rem))] shadow-2xl lg:relative lg:shadow-none"
             : desktopCollapsed
-              ? "hidden"
+              ? "hidden lg:flex lg:w-16"
               : "hidden lg:flex lg:w-72"
         }`}
         role={mobileOpen ? "dialog" : undefined}
         aria-modal={mobileOpen ? "true" : undefined}
         aria-label="Chat history sidebar"
       >
+        {desktopCollapsed && !mobileOpen ? (
+          <div className="flex flex-col items-center justify-between h-full py-3 px-2 w-full">
+            <div className="flex flex-col items-center gap-2 w-full">
+              {onToggleDesktopCollapse && (
+                <button
+                  type="button"
+                  onClick={onToggleDesktopCollapse}
+                  className="h-10 w-10 flex items-center justify-center rounded-xl bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)] transition cursor-pointer"
+                  aria-label="Expand sidebar"
+                  title="Expand sidebar"
+                >
+                  <PanelLeftOpen className="h-4 w-4" />
+                </button>
+              )}
+
+              <Link
+                href="/"
+                className="h-10 w-10 flex items-center justify-center rounded-xl hover:bg-[var(--hover-subtle)] transition"
+                title="AI FAQ Chat Bot Home"
+                aria-label="AI FAQ Chat Bot Home"
+              >
+                <img
+                  src="/logo-icon.png"
+                  alt="AI FAQ Chat Bot Logo"
+                  className="h-7 w-7 object-contain"
+                />
+              </Link>
+
+              <div className="w-8 h-px bg-[var(--border-color)] my-1" />
+
+              <button
+                type="button"
+                onClick={onNewSession}
+                disabled={isCreatingSession}
+                className="h-10 w-10 flex items-center justify-center rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white transition cursor-pointer shadow-sm"
+                aria-label="New Chat"
+                title="New Chat"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSearchFocus(true);
+                  onToggleDesktopCollapse?.();
+                }}
+                className="h-10 w-10 flex items-center justify-center rounded-xl bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)] transition cursor-pointer"
+                aria-label="Search chats"
+                title="Search chats"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+
+              {isAuthenticated && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onToggleArchivedSessions}
+                    aria-pressed={showingArchivedSessions}
+                    className={`h-10 w-10 flex items-center justify-center rounded-xl transition cursor-pointer ${
+                      showingArchivedSessions
+                        ? "bg-indigo-500/15 text-indigo-400 border border-indigo-500/30"
+                        : "bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)]"
+                    }`}
+                    aria-label={showingArchivedSessions ? "Show active chats" : "Show archived chats"}
+                    title={showingArchivedSessions ? "Show active chats" : "Archived chats"}
+                  >
+                    <Archive className="h-4 w-4" />
+                  </button>
+
+                  {onOpenSavedAnswers && (
+                    <button
+                      type="button"
+                      onClick={onOpenSavedAnswers}
+                      className="h-10 w-10 flex items-center justify-center rounded-xl bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)] transition cursor-pointer"
+                      aria-label="Saved answers"
+                      title="Saved answers"
+                    >
+                      <BookmarkCheck className="h-4 w-4" />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-col items-center gap-2 w-full" ref={menuRef}>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="h-10 w-10 flex items-center justify-center rounded-xl bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)] transition cursor-pointer"
+                aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+                title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+              >
+                {theme === "dark" ? (
+                  <Sun className="h-4 w-4 text-amber-500" />
+                ) : (
+                  <Moon className="h-4 w-4 text-indigo-500" />
+                )}
+              </button>
+
+              {isProfileMenuOpen && (
+                <div className="absolute bottom-3 left-[4.25rem] w-64 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-2 shadow-2xl z-50">
+                  {isAuthenticated && user ? (
+                    <div className="p-2.5 mb-1.5 rounded-xl bg-[var(--bg-panel)] border border-[var(--border-color)]">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-9 w-9 rounded-full bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-sm shrink-0">
+                          {user.full_name ? user.full_name.charAt(0).toUpperCase() : "U"}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                            {user.full_name}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate">{user.email}</div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-0.5 text-xs text-[var(--text-primary)]">
+                    {isAuthenticated && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false);
+                          setIsSettingsModalOpen(true);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-transparent hover:bg-[var(--hover-subtle)] transition text-left cursor-pointer"
+                      >
+                        <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
+                        <span>Settings & Profile</span>
+                      </button>
+                    )}
+                    <Link
+                      href="/colleges"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--hover-subtle)] transition text-left cursor-pointer"
+                      onClick={() => setIsProfileMenuOpen(false)}
+                    >
+                      <Building2 className="h-4 w-4 text-[var(--text-secondary)]" />
+                      <span>Browse Colleges</span>
+                    </Link>
+                    <Link
+                      href="/registration-status"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--hover-subtle)] transition text-left cursor-pointer"
+                      onClick={() => setIsProfileMenuOpen(false)}
+                    >
+                      <Clock className="h-4 w-4 text-[var(--text-secondary)]" />
+                      <span>Track Status</span>
+                    </Link>
+                    <Link
+                      href="/register-college/"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--hover-subtle)] transition text-left cursor-pointer"
+                      onClick={() => setIsProfileMenuOpen(false)}
+                    >
+                      <ShieldCheck className="h-4 w-4 text-[var(--text-secondary)]" />
+                      <span>Register College</span>
+                    </Link>
+                    <div className="h-px bg-[var(--border-color)] my-1" />
+                    {isAuthenticated ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileMenuOpen(false);
+                          logout();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-transparent hover:bg-red-500/10 text-red-500 transition text-left cursor-pointer"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        <span>Log out</span>
+                      </button>
+                    ) : (
+                      <Link
+                        href="/login"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--hover-subtle)] text-indigo-500 font-medium transition text-left cursor-pointer"
+                        onClick={() => setIsProfileMenuOpen(false)}
+                      >
+                        <UserIcon className="h-4 w-4" />
+                        <span>Sign In / Create Account</span>
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
+                className={`h-10 w-10 flex items-center justify-center rounded-xl transition cursor-pointer ${
+                  isProfileMenuOpen
+                    ? "bg-[var(--bg-panel)] border border-[var(--border-color)]"
+                    : "bg-transparent hover:bg-[var(--hover-subtle)]"
+                }`}
+                aria-label="Open profile menu"
+                title={isAuthenticated && user ? user.full_name : "Profile & Settings"}
+              >
+                {isAuthenticated && user ? (
+                  <div className="h-8 w-8 rounded-full bg-indigo-600 flex items-center justify-center text-white font-semibold text-xs shrink-0 shadow-sm">
+                    {user.full_name ? user.full_name.charAt(0).toUpperCase() : "U"}
+                  </div>
+                ) : (
+                  <div className="h-8 w-8 rounded-full bg-[var(--bg-panel)] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+                    <UserIcon className="h-4 w-4" />
+                  </div>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         {/* Top Header: Product wordmark + Collapse / Close */}
         <div className="px-3.5 py-3 border-b border-[var(--border-color)] flex items-center justify-between gap-2 shrink-0">
           <Link href="/" className="flex items-center gap-2.5 hover:opacity-90 transition min-w-0">
@@ -262,6 +481,7 @@ export function ChatSidebar({
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-muted)] pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -309,7 +529,7 @@ export function ChatSidebar({
                       className={`group relative rounded-xl px-2.5 py-2 text-xs transition flex items-center justify-between gap-1.5 ${
                         isActive
                           ? "bg-[var(--bg-panel)] text-[var(--text-primary)] font-medium border border-[var(--border-color)] shadow-xs"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)]/60 hover:text-[var(--text-primary)]"
+                          : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       {isEditing ? (
@@ -374,7 +594,7 @@ export function ChatSidebar({
                             onClick={() => onSelectSession(s.id)}
                             onMouseEnter={() => onPrefetchSession?.(s.id, s.college_id)}
                             onFocus={() => onPrefetchSession?.(s.id, s.college_id)}
-                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer bg-transparent"
                           >
                             <MessageSquare className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
                             <span className="min-w-0 flex-1">
@@ -572,7 +792,7 @@ export function ChatSidebar({
             className={`w-full flex items-center justify-between p-2 rounded-xl transition cursor-pointer select-none ${
               isProfileMenuOpen
                 ? "bg-[var(--bg-panel)] border border-[var(--border-color)]"
-                : "hover:bg-[var(--hover-subtle)]/60"
+                : "bg-transparent hover:bg-[var(--hover-subtle)]"
             }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -597,6 +817,8 @@ export function ChatSidebar({
             <MoreHorizontal className="h-4 w-4 text-[var(--text-secondary)] shrink-0 ml-1" />
           </button>
         </div>
+          </>
+        )}
       </aside>
 
       <UserProfileModal

@@ -200,11 +200,11 @@ export function ChatWindow({
       />
 
       {conversationSummary && (
-        <details className="mx-auto mt-3 w-[calc(100%-2rem)] max-w-4xl rounded-xl border border-[#2A2A30] bg-[#111114] px-4 py-3 text-sm text-[#D4D4D8]">
-          <summary className="cursor-pointer font-medium text-[#F5F5F5]">
+        <details className="mx-auto mt-3 w-[calc(100%-2rem)] max-w-4xl rounded-xl border border-[var(--border-color)] bg-[var(--bg-panel)] px-4 py-3 text-sm text-[var(--text-primary)]">
+          <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
             {localizedChat.conversationSummary}
           </summary>
-          <p className="mt-2 whitespace-pre-wrap leading-relaxed">{conversationSummary}</p>
+          <p className="mt-2 whitespace-pre-wrap leading-relaxed text-[var(--text-secondary)]">{conversationSummary}</p>
         </details>
       )}
 

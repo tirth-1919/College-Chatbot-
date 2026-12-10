@@ -63,16 +63,16 @@ export function SavedAnswersPanel({
         role="dialog"
         aria-modal="true"
         aria-labelledby="saved-answers-title"
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#2A2A30] bg-[#111114] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] shadow-2xl"
       >
-        <header className="flex items-center justify-between border-b border-[#2A2A30] px-5 py-4">
-          <h2 id="saved-answers-title" className="text-base font-semibold text-[#F5F5F5]">
+        <header className="flex items-center justify-between border-b border-[var(--border-color)] px-5 py-4">
+          <h2 id="saved-answers-title" className="text-base font-semibold text-[var(--text-primary)]">
             {localizedChat.savedAnswersTitle}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-2 text-[#A1A1AA] hover:bg-[#1F1F23] hover:text-white"
+            className="rounded-lg bg-transparent p-2 text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
             aria-label={localizedChat.closeSavedAnswers}
           >
             <X className="h-4 w-4" />
@@ -80,13 +80,13 @@ export function SavedAnswersPanel({
         </header>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          {isLoading && <p className="text-sm text-[#A1A1AA]">{localizedChat.savedAnswersLoading}</p>}
-          {error && <p className="text-sm text-red-300" role="alert">{error}</p>}
+          {isLoading && <p className="text-sm text-[var(--text-secondary)]">{localizedChat.savedAnswersLoading}</p>}
+          {error && <p className="text-sm text-red-400" role="alert">{error}</p>}
           {!isLoading && !error && answers.length === 0 && (
-            <p className="text-sm text-[#A1A1AA]">{localizedChat.savedAnswersEmpty}</p>
+            <p className="text-sm text-[var(--text-secondary)]">{localizedChat.savedAnswersEmpty}</p>
           )}
           {answers.map(({ created_at, message }) => (
-            <article key={message.id} className="rounded-xl border border-[#2A2A30] bg-[#18181B] p-4">
+            <article key={message.id} className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-4">
               <div className="mb-2 flex items-start justify-between gap-3">
                 <time className="text-xs text-[#A1A1AA]">
                   {new Date(created_at).toLocaleString()}

@@ -210,7 +210,9 @@ export function ChatMessage({
         {/* Message Footer & Action Toolbar */}
         <div
           className={`flex items-center justify-between gap-3 mt-3 pt-2 text-[11px] ${
-            isUser ? "text-white/70" : "text-[#A1A1AA] border-t border-[#2A2A30]/60"
+            isUser
+              ? "text-white/75"
+              : "text-[var(--text-secondary)] border-t border-[var(--border-color)]"
           }`}
         >
           <span>{formattedTime}</span>
@@ -218,19 +220,25 @@ export function ChatMessage({
           {!isUser && (
             <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={handleCopy}
-                className="p-1.5 rounded-md hover:bg-[#1F1F23] hover:text-[#F5F5F5] transition"
+                className="p-1.5 rounded-md bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)] transition cursor-pointer"
                 title="Copy response"
+                aria-label="Copy response"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-[#10B981]" /> : <Copy className="h-3.5 w-3.5" />}
               </button>
 
               <button
+                type="button"
                 onClick={handleToggleSpeak}
-                className={`flex items-center gap-1 px-1.5 py-1 rounded-md transition ${
-                  isSpeaking ? "bg-[#6366F1]/20 text-[#6366F1] font-medium" : "hover:bg-[#1F1F23] hover:text-[#F5F5F5]"
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md transition cursor-pointer ${
+                  isSpeaking
+                    ? "bg-[#6366F1]/20 text-[#6366F1] font-medium"
+                    : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)]"
                 }`}
                 title={isSpeaking ? "Stop reading" : "Read aloud"}
+                aria-label={isSpeaking ? "Stop reading" : "Read aloud"}
               >
                 {isSpeaking ? (
                   <>
@@ -244,18 +252,22 @@ export function ChatMessage({
 
               {onRegenerate && (
                 <button
+                  type="button"
                   onClick={onRegenerate}
-                  className="p-1.5 rounded-md hover:bg-[#1F1F23] hover:text-[#F5F5F5] transition"
+                  className="p-1.5 rounded-md bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)] transition cursor-pointer"
                   title="Regenerate response"
+                  aria-label="Regenerate response"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => setIsFeedbackOpen(true)}
-                className="p-1.5 rounded-md hover:bg-[#1F1F23] hover:text-[#F5F5F5] transition"
+                className="p-1.5 rounded-md bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)] transition cursor-pointer"
                 title="Give feedback"
+                aria-label="Give feedback"
               >
                 <ThumbsUp className="h-3.5 w-3.5" />
               </button>
@@ -264,7 +276,7 @@ export function ChatMessage({
                 <button
                   type="button"
                   onClick={() => onToggleSaved(message.id, Boolean(message.is_saved))}
-                  className="p-1.5 rounded-md hover:bg-[#1F1F23] hover:text-[#F5F5F5] transition"
+                  className="p-1.5 rounded-md bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-subtle)] hover:text-[var(--text-primary)] transition cursor-pointer"
                   title={message.is_saved ? "Remove saved answer" : "Save answer"}
                   aria-label={message.is_saved ? "Remove saved answer" : "Save answer"}
                   aria-pressed={Boolean(message.is_saved)}
