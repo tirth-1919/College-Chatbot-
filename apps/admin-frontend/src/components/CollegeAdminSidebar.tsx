@@ -114,13 +114,16 @@ export function CollegeAdminSidebar({
         />
       )}
       <aside
-      className={`admin-sidebar relative border-r border-[#2A2A30] bg-[#111114] flex-col justify-between transition-all duration-200 z-[70] lg:z-40 ${
+      className={`admin-sidebar relative border-r border-[var(--border-color)] bg-[var(--bg-sidebar)] flex-col justify-between transition-all duration-200 z-[70] lg:z-40 ${
         mobileOpen ? "fixed inset-y-0 left-0 flex w-[min(18rem,calc(100vw-3rem))] shadow-2xl" : "hidden lg:flex"
       } ${collapsed ? "lg:w-16" : "lg:w-64"}`}
+      role={mobileOpen ? "dialog" : undefined}
+      aria-modal={mobileOpen ? "true" : undefined}
+      aria-label="College Admin navigation"
       >
       {/* Top Header / Branding */}
-      <div>
-        <div className="h-16 px-4 border-b border-[#2A2A30] flex items-center justify-between">
+      <div className="flex flex-col flex-1 min-h-0">
+        <div className="h-16 px-4 border-b border-[var(--border-color)] flex items-center justify-between shrink-0">
           <Link href="/college-admin/dashboard" className="flex items-center gap-3 overflow-hidden">
             <div className="h-9 w-9 min-w-9 rounded-lg flex items-center justify-center">
               <img
@@ -160,7 +163,7 @@ export function CollegeAdminSidebar({
         </div>
 
         {/* Navigation list */}
-        <div className="py-4 px-2 space-y-5 overflow-y-auto max-h-[calc(100vh-140px)]">
+        <div className="py-4 px-2 space-y-5 overflow-y-auto flex-1 min-h-0">
           {NAV_GROUPS.map((group, gIdx) => (
             <div key={gIdx} className="space-y-1">
               {!collapsed && (
@@ -197,7 +200,7 @@ export function CollegeAdminSidebar({
       </div>
 
       {/* Bottom Profile / Logout */}
-      <div className="p-3 border-t border-[#2A2A30] bg-[#0E0E11]">
+      <div className="p-3 border-t border-[var(--border-color)] bg-[var(--bg-sidebar)] shrink-0">
         <div className="flex items-center justify-between">
           {!collapsed ? (
             <div className="flex items-center gap-2.5 overflow-hidden">

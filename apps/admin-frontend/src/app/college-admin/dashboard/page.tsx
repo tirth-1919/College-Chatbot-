@@ -91,7 +91,7 @@ export default function CollegeAdminDashboardPage() {
         </div>
       )}
       {/* Institutional Banner */}
-      <div className="p-6 md:p-8 rounded-2xl border border-[#2A2A30] bg-gradient-to-r from-[#111114] to-[#18181B] flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="p-4 sm:p-6 md:p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="text-[10px] bg-[#10B981]/10 text-[#10B981] font-mono uppercase px-2 py-0.5 rounded border border-[#10B981]/20">

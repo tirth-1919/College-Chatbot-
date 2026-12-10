@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useState, ReactNode } from "react";
-import { Search, ChevronLeft, ChevronRight, Inbox } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, Inbox, X } from "lucide-react";
 
 export interface Column<T> {
   header: string;
   accessorKey?: keyof T;
   cell?: (item: T) => ReactNode;
   className?: string;
+  mobileLabel?: string;
 }
 
 interface DataTableProps<T> {
@@ -18,6 +19,7 @@ interface DataTableProps<T> {
   pageSize?: number;
   emptyMessage?: string;
   actions?: ReactNode;
+  filters?: ReactNode;
 }
 
 export function DataTable<T extends Record<string, any>>({
@@ -28,80 +30,135 @@ export function DataTable<T extends Record<string, any>>({
   pageSize = 10,
   emptyMessage = "No records found matching criteria.",
   actions,
+  filters,
 }: DataTableProps<T>) {
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
 
   const filteredData = React.useMemo(() => {
     if (!searchQuery.trim()) return data;
+    const q = searchQuery.toLowerCase().trim();
     if (searchFilter) {
-      return data.filter((item) => searchFilter(item, searchQuery.toLowerCase().trim()));
+      return data.filter((item) => searchFilter(item, q));
     }
-    // Default search across all string/number fields
     return data.filter((item) =>
       Object.values(item).some(
         (val) =>
           val !== null &&
           val !== undefined &&
-          String(val).toLowerCase().includes(searchQuery.toLowerCase().trim())
+          String(val).toLowerCase().includes(q)
       )
     );
   }, [data, searchQuery, searchFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
   const paginatedData = React.useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return filteredData.slice(start, start + pageSize);
-  }, [filteredData, currentPage, pageSize]);
+  }, [filteredData, safePage, pageSize]);
+
+  const renderCell = (row: T, col: Column<T>) =>
+    col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? "") : null;
 
   return (
-    <div className="rounded-xl border border-[#2A2A30] bg-[#111114] overflow-hidden">
-      {/* Search and Action Toolbar */}
-      <div className="p-4 border-b border-[#2A2A30] flex flex-col sm:flex-row items-center justify-between gap-3 bg-[#111114]">
-        <div className="relative w-full sm:w-80">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#71717A]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setCurrentPage(1);
-            }}
-            placeholder={searchPlaceholder}
-            className="w-full bg-[#1F1F23] border border-[#2A2A30] rounded-lg pl-9 pr-4 py-2 text-xs text-[#F5F5F5] placeholder-[#71717A] focus:outline-none focus:border-[#6366F1] transition"
-          />
+    <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-panel)] overflow-hidden">
+      {/* Search, Filters and Action Toolbar */}
+      <div className="p-3 sm:p-4 border-b border-[var(--border-color)] flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[var(--bg-panel)]">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 min-w-0">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--text-muted)] pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder={searchPlaceholder}
+              className="w-full bg-[var(--bg-input)] border border-[var(--border-color)] rounded-lg pl-9 pr-8 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-indigo-500 transition min-h-[38px]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setCurrentPage(1);
+                }}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {filters && <div className="flex flex-wrap items-center gap-2">{filters}</div>}
         </div>
-        {actions && <div className="flex items-center gap-2 w-full sm:w-auto">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
       </div>
 
-      {/* Table view */}
-      <div className="overflow-x-auto">
+      {/* Mobile Card View (< md) — readable without horizontal scroll or hidden columns */}
+      <div className="md:hidden divide-y divide-[var(--border-color)]">
+        {paginatedData.length > 0 ? (
+          paginatedData.map((row, rowIdx) => (
+            <div key={rowIdx} className="p-4 space-y-2.5 bg-[var(--bg-panel)]">
+              {columns.map((col, colIdx) => {
+                const content = renderCell(row, col);
+                const label = col.mobileLabel || col.header;
+                return (
+                  <div
+                    key={colIdx}
+                    className="flex items-start justify-between gap-3 text-xs"
+                  >
+                    <span className="text-[11px] font-medium text-[var(--text-muted)] uppercase tracking-wider shrink-0 pt-0.5">
+                      {label}
+                    </span>
+                    <div className="text-right text-[var(--text-primary)] min-w-0 break-words">
+                      {content}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        ) : (
+          <div className="py-12 px-4 text-center text-[var(--text-muted)] text-xs">
+            <div className="flex flex-col items-center justify-center">
+              <Inbox className="h-8 w-8 text-[var(--text-muted)] mb-2 opacity-60" />
+              <span>{emptyMessage}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop / Tablet Table View (md+) */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="bg-[#18181B] text-[#A1A1AA] uppercase tracking-wider text-[10px] font-semibold border-b border-[#2A2A30]">
+          <thead className="bg-[var(--bg-input)] text-[var(--text-secondary)] uppercase tracking-wider text-[10px] font-semibold border-b border-[var(--border-color)]">
             <tr>
               {columns.map((col, idx) => (
-                <th key={idx} className={`px-4 py-3 ${col.className || ""}`}>
+                <th key={idx} className={`px-4 py-3 whitespace-nowrap ${col.className || ""}`}>
                   {col.header}
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#1F1F23] text-[#D4D4D8]">
+          <tbody className="divide-y divide-[var(--border-color)] text-[var(--text-primary)]">
             {paginatedData.length > 0 ? (
               paginatedData.map((row, rowIdx) => (
-                <tr key={rowIdx} className="hover:bg-[#18181B]/50 transition">
+                <tr key={rowIdx} className="hover:bg-[var(--hover-subtle)]/40 transition">
                   {columns.map((col, colIdx) => (
-                    <td key={colIdx} className={`px-4 py-3.5 ${col.className || ""}`}>
-                      {col.cell ? col.cell(row) : col.accessorKey ? String(row[col.accessorKey] ?? "") : null}
+                    <td key={colIdx} className={`px-4 py-3.5 align-middle ${col.className || ""}`}>
+                      {renderCell(row, col)}
                     </td>
                   ))}
                 </tr>
               ))
             ) : (
               <tr>
-                <td colSpan={columns.length} className="py-12 text-center text-[#71717A]">
+                <td colSpan={columns.length} className="py-12 text-center text-[var(--text-muted)]">
                   <div className="flex flex-col items-center justify-center">
-                    <Inbox className="h-8 w-8 text-[#3F3F46] mb-2" />
+                    <Inbox className="h-8 w-8 text-[var(--text-muted)] mb-2 opacity-60" />
                     <span>{emptyMessage}</span>
                   </div>
                 </td>
@@ -113,26 +170,30 @@ export function DataTable<T extends Record<string, any>>({
 
       {/* Pagination Footer */}
       {totalPages > 1 && (
-        <div className="p-4 border-t border-[#2A2A30] flex items-center justify-between text-xs text-[#A1A1AA] bg-[#111114]">
+        <div className="p-3 sm:p-4 border-t border-[var(--border-color)] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)] bg-[var(--bg-panel)]">
           <span>
-            Showing {(currentPage - 1) * pageSize + 1} -{" "}
-            {Math.min(currentPage * pageSize, filteredData.length)} of {filteredData.length} entries
+            Showing {(safePage - 1) * pageSize + 1} -{" "}
+            {Math.min(safePage * pageSize, filteredData.length)} of {filteredData.length} entries
           </span>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-              className="p-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] hover:bg-[#2A2A30] disabled:opacity-40 disabled:cursor-not-allowed transition"
+              disabled={safePage === 1}
+              aria-label="Previous page"
+              className="p-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-input)] hover:bg-[var(--hover-subtle)] disabled:opacity-40 disabled:cursor-not-allowed transition min-h-[36px] min-w-[36px] flex items-center justify-center"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="px-2">
-              Page {currentPage} of {totalPages}
+            <span className="px-2 whitespace-nowrap">
+              Page {safePage} of {totalPages}
             </span>
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-              className="p-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] hover:bg-[#2A2A30] disabled:opacity-40 disabled:cursor-not-allowed transition"
+              disabled={safePage === totalPages}
+              aria-label="Next page"
+              className="p-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-input)] hover:bg-[var(--hover-subtle)] disabled:opacity-40 disabled:cursor-not-allowed transition min-h-[36px] min-w-[36px] flex items-center justify-center"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -142,4 +203,3 @@ export function DataTable<T extends Record<string, any>>({
     </div>
   );
 }
-

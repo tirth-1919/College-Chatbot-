@@ -30,9 +30,9 @@ export default function LandingPage() {
           <span>Strictly Grounded in Official College Knowledge</span>
         </div>
 
-        <h1 className="text-4xl sm:text-6xl font-bold tracking-tight text-center max-w-4xl mb-6">
+        <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-center max-w-4xl mb-6 text-[var(--text-primary)]">
           Ask Any College Question. <br />
-          <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#F5F5F5] via-[#A1A1AA] to-[#6366F1]">
+          <span className="text-[var(--accent-primary)]">
             Receive Verified Answers with Citations.
           </span>
         </h1>
@@ -59,7 +59,7 @@ export default function LandingPage() {
       </section>
 
       {/* How It Works Section */}
-      <section className="py-16 px-4 border-t border-[#2A2A30] bg-[#0E0E11]">
+      <section className="py-16 px-4 border-t border-[var(--border-color)] bg-[var(--bg-sidebar)]">
         <div className="max-w-6xl mx-auto">
           <div className="text-center max-w-xl mx-auto mb-12">
             <span className="text-xs text-[#6366F1] font-mono uppercase tracking-wider block mb-1">

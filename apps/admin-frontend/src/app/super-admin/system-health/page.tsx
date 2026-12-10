@@ -128,7 +128,7 @@ export default function SystemHealthPage() {
       )}
 
       {/* Main Status Banner */}
-      <div className="p-6 rounded-2xl border border-[#2A2A30] bg-gradient-to-r from-[#111114] to-[#18181B] flex items-center justify-between">
+      <div className="p-4 sm:p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <div className="h-12 w-12 rounded-xl bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/20 flex items-center justify-center">
             <CheckCircle className="h-6 w-6" />

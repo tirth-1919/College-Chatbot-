@@ -142,8 +142,8 @@ export default function AcademicCataloguePage() {
     </form>
     {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
     <section className="rounded-xl border p-4 space-y-3"><h2 className="font-semibold">Import catalogue CSV</h2><p className="text-xs text-gray-500">Upload the approved catalogue template. Validation is read-only; imported records are always pending and inactive until separately reviewed.</p><div className="flex flex-wrap items-center gap-3"><input type="file" accept=".csv,text/csv" onChange={e => { setImportFile(e.target.files?.[0] || null); setImportPreview(null); }} aria-label="Academic catalogue CSV"/><button type="button" disabled={!importFile} onClick={previewImport} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Validate CSV</button>{importPreview && <button type="button" onClick={importCatalogue} className="rounded-lg bg-indigo-600 px-3 py-2 text-sm text-white">Import {importPreview.courses} courses and {importPreview.fees} fees as pending</button>}</div>{importPreview && <p role="status" className="text-sm text-green-700">Validation passed: {importPreview.new_courses} new course records and {importPreview.fees} fee records. Nothing has been written yet.</p>}</section>
-    <section className="overflow-x-auto rounded-xl border p-4 space-y-3">
-      <div className="flex items-center justify-between">
+    <section className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">Registered Courses</h2>
         {courses.some(c => c.verification_status !== "APPROVED") && (
           <button type="button" onClick={approveAllCourses} className="rounded-lg bg-green-600 hover:bg-green-700 px-3 py-1.5 text-xs text-white font-medium transition shadow-sm">
@@ -151,9 +151,35 @@ export default function AcademicCataloguePage() {
           </button>
         )}
       </div>
-      <table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-3">Course</th><th className="p-3">Category</th><th className="p-3">Admission Deadline</th><th className="p-3">Availability</th><th className="p-3">Verification</th><th className="p-3">Action</th></tr></thead><tbody>{courses.map(course => <tr key={course.id} className="border-b last:border-0"><td className="p-3 font-medium">{course.course_name}</td><td className="p-3">{course.course_category}</td><td className="p-3">{course.admission_deadline_name ? <>{course.admission_deadline_name} · {course.admission_deadline}</> : "Not set"}</td><td className="p-3">{course.active_status ? "Active" : "Inactive"}</td><td className="p-3">{course.verification_status}</td><td className="p-3"><div className="flex gap-3"><button onClick={() => editCourse(course)} className="text-indigo-500">Edit</button><button onClick={() => editCourseDeadline(course)} className="text-indigo-500">Set deadline</button>{course.verification_status !== "APPROVED" && <button onClick={() => setCourseStatus(course, "APPROVED")} className="text-green-700 font-medium">Approve</button>}{course.verification_status !== "REJECTED" && <button onClick={() => setCourseStatus(course, "REJECTED")} className="text-red-600">Reject</button>}</div></td></tr>)}</tbody></table>
+      {/* Mobile card list */}
+      <div className="md:hidden divide-y divide-[var(--border-color)]">
+        {courses.map(course => (
+          <div key={course.id} className="py-3 space-y-1.5 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <span className="font-semibold text-[var(--text-primary)]">{course.course_name}</span>
+              <span className="text-[11px] text-[var(--text-secondary)] shrink-0">{course.verification_status}</span>
+            </div>
+            <div className="text-[var(--text-secondary)]">
+              {course.course_category} · {course.active_status ? "Active" : "Inactive"}
+            </div>
+            <div className="text-[var(--text-muted)]">
+              Deadline: {course.admission_deadline_name ? <>{course.admission_deadline_name} · {course.admission_deadline}</> : "Not set"}
+            </div>
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button onClick={() => editCourse(course)} className="text-indigo-500">Edit</button>
+              <button onClick={() => editCourseDeadline(course)} className="text-indigo-500">Set deadline</button>
+              {course.verification_status !== "APPROVED" && <button onClick={() => setCourseStatus(course, "APPROVED")} className="text-green-600 font-medium">Approve</button>}
+              {course.verification_status !== "REJECTED" && <button onClick={() => setCourseStatus(course, "REJECTED")} className="text-red-500">Reject</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {/* Desktop table */}
+      <div className="hidden md:block overflow-x-auto">
+        <table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-3">Course</th><th className="p-3">Category</th><th className="p-3">Admission Deadline</th><th className="p-3">Availability</th><th className="p-3">Verification</th><th className="p-3">Action</th></tr></thead><tbody>{courses.map(course => <tr key={course.id} className="border-b last:border-0"><td className="p-3 font-medium">{course.course_name}</td><td className="p-3">{course.course_category}</td><td className="p-3">{course.admission_deadline_name ? <>{course.admission_deadline_name} · {course.admission_deadline}</> : "Not set"}</td><td className="p-3">{course.active_status ? "Active" : "Inactive"}</td><td className="p-3">{course.verification_status}</td><td className="p-3"><div className="flex flex-wrap gap-3"><button onClick={() => editCourse(course)} className="text-indigo-500">Edit</button><button onClick={() => editCourseDeadline(course)} className="text-indigo-500">Set deadline</button>{course.verification_status !== "APPROVED" && <button onClick={() => setCourseStatus(course, "APPROVED")} className="text-green-700 font-medium">Approve</button>}{course.verification_status !== "REJECTED" && <button onClick={() => setCourseStatus(course, "REJECTED")} className="text-red-600">Reject</button>}</div></td></tr>)}</tbody></table>
+      </div>
     </section>
-    <form onSubmit={addFee} className="rounded-xl border p-4 space-y-3"><h2 className="font-semibold">Add semester fee</h2><div className="flex flex-wrap gap-3"><select required value={feeCourse} onChange={e => setFeeCourse(e.target.value)} className="rounded-lg border bg-transparent px-3 py-2"><option value="">Select course</option>{courses.map(c => <option key={c.id} value={c.id}>{c.course_name}</option>)}</select><input required type="number" min="1" max="16" value={semester} onChange={e => setSemester(e.target.value)} className="w-24 rounded-lg border bg-transparent px-3 py-2" aria-label="Semester number"/><input required type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="Fee amount (INR)" className="w-48 rounded-lg border bg-transparent px-3 py-2"/><input value={academicYear} onChange={e => setAcademicYear(e.target.value)} placeholder="Academic year (optional)" className="rounded-lg border bg-transparent px-3 py-2"/><button className="rounded-lg bg-indigo-600 px-4 py-2 text-white">Save pending fee</button></div></form>
+    <form onSubmit={addFee} className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-4 space-y-3"><h2 className="font-semibold">Add semester fee</h2><div className="flex flex-wrap gap-3"><select required value={feeCourse} onChange={e => setFeeCourse(e.target.value)} className="w-full sm:w-auto rounded-lg border bg-transparent px-3 py-2"><option value="">Select course</option>{courses.map(c => <option key={c.id} value={c.id}>{c.course_name}</option>)}</select><input required type="number" min="1" max="16" value={semester} onChange={e => setSemester(e.target.value)} className="w-full sm:w-24 rounded-lg border bg-transparent px-3 py-2" aria-label="Semester number"/><input required type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="Fee amount (INR)" className="w-full sm:w-48 rounded-lg border bg-transparent px-3 py-2"/><input value={academicYear} onChange={e => setAcademicYear(e.target.value)} placeholder="Academic year (optional)" className="w-full sm:w-auto rounded-lg border bg-transparent px-3 py-2"/><button className="w-full sm:w-auto rounded-lg bg-indigo-600 px-4 py-2 text-white">Save pending fee</button></div></form>
     <section className="rounded-xl border p-4">
       <div className="flex items-center justify-between mb-3">
         <h2 className="font-semibold">Fee schedules</h2>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Send, CornerDownLeft, Paperclip, X, FileText } from "lucide-react";
+import { Send, CornerDownLeft } from "lucide-react";
 import { VoiceInput } from "./VoiceInput";
 import { SupportedLanguage } from "@/hooks/use-translation";
 import en from "@/locales/en.json";
@@ -28,9 +28,7 @@ export function ChatInput({
   placeholder = "Ask a question about your college...",
 }: ChatInputProps) {
   const [text, setText] = useState("");
-  const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const typedLanguage = detectTypedLanguage(text);
   const chatLabels = lang === "hi" ? hi.chat : lang === "gu" ? gu.chat : en.chat;
   const languageLabels: Record<DetectedTypingLanguage, string> = {
@@ -42,21 +40,11 @@ export function ChatInput({
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if ((!text.trim() && !attachedFile) || isLoading) return;
-    
-    let submission = text.trim();
-    if (attachedFile) {
-      submission = submission
-        ? `${submission} [Attached Document: ${attachedFile.name}]`
-        : `Please analyze this attached document: ${attachedFile.name}`;
-    }
+    const submission = text.trim();
+    if (!submission || isLoading) return;
 
     onSendMessage(submission);
     setText("");
-    setAttachedFile(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -74,70 +62,24 @@ export function ChatInput({
     onUserActivity?.();
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      setAttachedFile(e.target.files[0]);
-    }
-  };
-
-  // Auto-resize textarea up to 150px
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 150)}px`;
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`;
     }
   }, [text]);
 
   return (
-    <div className="p-4 border-t border-[#2A2A30] bg-[#111114] shrink-0">
-      {/* Attached File Preview Pill */}
-      {attachedFile && (
-        <div className="max-w-4xl mx-auto mb-2 flex items-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-xs text-[#A1A1AA]">
-            <FileText className="h-3.5 w-3.5 text-[#6366F1]" />
-            <span className="font-medium text-[#F5F5F5] truncate max-w-xs">{attachedFile.name}</span>
-            <span className="text-[10px] text-[#A1A1AA]">({(attachedFile.size / 1024).toFixed(0)} KB)</span>
-            <button
-              type="button"
-              onClick={() => {
-                setAttachedFile(null);
-                if (fileInputRef.current) fileInputRef.current.value = "";
-              }}
-              className="p-0.5 rounded hover:bg-[#2A2A30] text-[#A1A1AA] hover:text-[#EF4444] transition"
-              title="Remove attachment"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
+    <div className="px-3 pt-3 sm:px-4 sm:pt-3.5 safe-pb border-t border-[var(--border-color)] bg-[var(--bg-main)] shrink-0">
+      <form
+        onSubmit={handleSubmit}
+        className="max-w-3xl mx-auto flex items-end gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-input)] p-1.5 sm:p-2 shadow-sm focus-within:border-indigo-500 transition"
+      >
+        <div className="shrink-0">
+          <VoiceInput onTranscript={handleVoiceTranscript} lang={lang} />
         </div>
-      )}
 
-      <form onSubmit={handleSubmit} className="flex items-end gap-2 max-w-4xl mx-auto">
-        {/* Hidden File Input for Attachment */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.txt"
-          onChange={handleFileSelect}
-          className="hidden"
-        />
-
-        {/* Attachment Button */}
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isLoading}
-          className="p-3 rounded-xl border border-[#2A2A30] bg-[#1F1F23] hover:bg-[#2A2A30] text-[#A1A1AA] hover:text-[#F5F5F5] transition flex items-center justify-center shrink-0 disabled:opacity-40"
-          title="Attach document or syllabus"
-        >
-          <Paperclip className="h-4 w-4" />
-        </button>
-
-        {/* Voice Input Microphone */}
-        <VoiceInput onTranscript={handleVoiceTranscript} lang={lang} />
-
-        {/* Text Input Box */}
-        <div className="relative flex-1 rounded-2xl border border-[#2A2A30] bg-[#1F1F23] focus-within:border-[#6366F1] transition">
+        <div className="relative flex-1 min-w-0">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -149,34 +91,37 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             disabled={isLoading}
-            className="w-full pl-4 pr-10 py-3 pb-7 bg-transparent text-sm text-[#F5F5F5] placeholder-[#A1A1AA]/50 resize-none focus:outline-none"
+            aria-label={placeholder}
+            className={`w-full px-2.5 sm:px-3 py-2.5 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] resize-none focus:outline-none max-h-40 ${
+              typedLanguage ? "pb-6" : ""
+            }`}
           />
           {typedLanguage && (
             <div
-              className="absolute left-4 bottom-2 text-[10px] text-[#A1A1AA]/70"
+              className="absolute left-2.5 sm:left-3 bottom-1 text-[10px] text-[var(--text-muted)]"
               aria-live="polite"
             >
               {chatLabels.typingLanguage}: {languageLabels[typedLanguage]}
             </div>
           )}
-          <div className="absolute right-3 bottom-3 text-[10px] text-[#A1A1AA] hidden sm:flex items-center gap-1 opacity-40">
+          <div className="absolute right-2 bottom-2.5 text-[10px] text-[var(--text-muted)] hidden sm:flex items-center gap-1 opacity-60 pointer-events-none">
             <span>Enter</span>
             <CornerDownLeft className="h-3 w-3" />
           </div>
         </div>
 
-        {/* Send Button */}
         <button
           type="submit"
-          disabled={(!text.trim() && !attachedFile) || isLoading}
-          className="p-3 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] text-white disabled:opacity-30 transition flex items-center justify-center shrink-0 shadow-md shadow-[#6366F1]/20"
+          disabled={!text.trim() || isLoading}
+          aria-label="Send question"
+          className="h-11 w-11 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-35 disabled:cursor-not-allowed transition flex items-center justify-center shrink-0 shadow-sm"
           title="Send question"
         >
           <Send className="h-4 w-4" />
         </button>
       </form>
-      <div className="text-center text-[11px] text-[#A1A1AA]/60 mt-2">
-        AI FAQ Chat Bot provides verified college facts. Never rely on unverified guidance for official admission payments.
+      <div className="text-center text-[11px] text-[var(--text-muted)] mt-2 px-2">
+        AI FAQ Chat Bot provides verified college facts. Verify official fee payments with your college office.
       </div>
     </div>
   );

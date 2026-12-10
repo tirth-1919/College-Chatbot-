@@ -42,26 +42,26 @@ export function CollegeAdminNavbar({ onOpenMenu }: { onOpenMenu?: () => void }) 
   };
 
   return (
-    <header className="h-16 border-b border-[#2A2A30] bg-[#111114] px-6 flex items-center justify-between z-30">
+    <header className="h-16 border-b border-[var(--border-color)] bg-[var(--bg-sidebar)] px-3 sm:px-6 flex items-center justify-between gap-2 z-30 shrink-0">
       {/* Breadcrumbs */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         {onOpenMenu && (
           <button
             type="button"
             onClick={onOpenMenu}
-            className="lg:hidden h-11 w-11 flex items-center justify-center rounded-lg border border-[#2A2A30] text-[#A1A1AA]"
+            className="lg:hidden h-11 w-11 shrink-0 flex items-center justify-center rounded-lg border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-subtle)]"
             aria-label="Open admin navigation"
           >
             <Menu className="h-5 w-5" />
           </button>
         )}
-        <span className="text-xs text-[#71717A]">College Admin</span>
-        <span className="text-xs text-[#3F3F46]">/</span>
-        <h2 className="text-sm font-semibold text-[#F5F5F5]">{getBreadcrumb()}</h2>
+        <span className="hidden sm:inline text-xs text-[var(--text-muted)] shrink-0">College Admin</span>
+        <span className="hidden sm:inline text-xs text-[var(--border-color)] shrink-0">/</span>
+        <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">{getBreadcrumb()}</h2>
       </div>
 
       {/* Right controls */}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {/* College Tenant Badge */}
         {college && (
           <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-[#1F1F23] border border-[#2A2A30] text-xs">

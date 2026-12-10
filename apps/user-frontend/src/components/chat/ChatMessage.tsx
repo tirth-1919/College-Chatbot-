@@ -6,6 +6,7 @@ import { ChatMessageData } from "@/services/chat-service";
 import { VerificationBadge } from "./VerificationBadge";
 import { SourceCitation } from "./SourceCitation";
 import { FeedbackModal } from "./FeedbackModal";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 import { useVoice } from "@/hooks/use-voice";
 import { SupportedLanguage } from "@/hooks/use-translation";
 import en from "@/locales/en.json";
@@ -71,29 +72,29 @@ export function ChatMessage({
   });
 
   return (
-    <div className={`flex gap-3.5 my-3 ${isUser ? "justify-end" : "justify-start"}`}>
+    <div className={`flex gap-2.5 sm:gap-3.5 my-4 ${isUser ? "justify-end" : "justify-start"}`}>
       {!isUser && (
-        <div className="h-8 w-8 rounded-full bg-[#6366F1]/10 border border-[#6366F1]/30 flex items-center justify-center text-[#6366F1] shrink-0 mt-1">
+        <div className="h-8 w-8 rounded-full bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center text-indigo-500 dark:text-indigo-400 shrink-0 mt-1">
           <Sparkles className="h-4 w-4" />
         </div>
       )}
 
       <div
-        className={`max-w-2xl rounded-2xl p-4 text-sm leading-relaxed ${
+        className={`min-w-0 rounded-2xl p-3.5 sm:p-4 text-sm leading-relaxed ${
           isUser
-            ? "bg-[#6366F1] text-white rounded-br-xs"
-            : "bg-[#111114] border border-[#2A2A30] text-[#F5F5F5] rounded-bl-xs shadow-md"
+            ? "max-w-[85%] sm:max-w-xl bg-indigo-600 text-white rounded-br-sm shadow-sm"
+            : "w-full max-w-3xl bg-[var(--bg-panel)] border border-[var(--border-color)] text-[var(--text-primary)] rounded-bl-sm shadow-sm"
         }`}
       >
         {/* Verification Status Header for Assistant */}
         {!isUser && (
-          <div className="flex items-center justify-between gap-2 mb-2.5 pb-2 border-b border-[#2A2A30]">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 pb-2 border-b border-[var(--border-color)]">
             <VerificationBadge
               sourceType={message.answer_source_type}
               isVerified={message.is_verified}
             />
             {message.model_used && (
-              <span className="text-[10px] text-[#A1A1AA] font-mono">
+              <span className="text-[10px] text-[var(--text-muted)] font-mono truncate max-w-[160px]">
                 {message.model_used}
               </span>
             )}
@@ -102,13 +103,13 @@ export function ChatMessage({
 
         {/* Message Content */}
         {!isUser && message.answer_mode === "REUSED_VERIFIED" && (
-          <p className="mb-2 text-xs text-[#A1A1AA]" role="status">
+          <p className="mb-2 text-xs text-[var(--text-secondary)]" role="status">
             {chatLabels.reusedVerifiedAnswer}
           </p>
         )}
         {!isUser && message.is_verified && message.evidence_confidence != null && message.evidence_confidence >= 0.7 && (
           <p
-            className="mb-2 text-xs text-[#A1A1AA]"
+            className="mb-2 text-xs text-[var(--text-secondary)]"
             title={chatLabels.evidenceConfidenceExplanation}
             aria-label={chatLabels.evidenceConfidenceExplanation}
           >
@@ -118,7 +119,11 @@ export function ChatMessage({
             )}
           </p>
         )}
-        <div className="whitespace-pre-wrap">{message.message_text}</div>
+        {isUser ? (
+          <div className="whitespace-pre-wrap break-words">{message.message_text}</div>
+        ) : (
+          <MarkdownRenderer content={message.message_text} />
+        )}
 
         {!isUser && message.source_citations?.some((citation) => citation.image_url) && (
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">

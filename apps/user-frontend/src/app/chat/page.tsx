@@ -246,6 +246,9 @@ export default function ChatPage() {
   const [isSwitchCollegeOpen, setIsSwitchCollegeOpen] = useState(false);
   const [isSavedAnswersOpen, setIsSavedAnswersOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState(false);
+  const [isCreatingSession, setIsCreatingSession] = useState(false);
+  const isCreatingSessionRef = useRef(false);
   const [similarTopicLookup, setSimilarTopicLookup] = useState<{
     sessionId: string;
     userId: string;
@@ -1189,6 +1192,7 @@ export default function ChatPage() {
 
   // Session Actions (New, Rename, Delete, Clear)
   const handleNewSession = async () => {
+    if (isCreatingSessionRef.current) return;
     setChatError(null);
     setShowingArchivedSessions(false);
 
@@ -1199,6 +1203,8 @@ export default function ChatPage() {
       return;
     }
 
+    isCreatingSessionRef.current = true;
+    setIsCreatingSession(true);
     const currentCollegeId = collegeId;
     try {
       const res = await chatService.createSession(currentCollegeId, "New Conversation", lang);
@@ -1218,6 +1224,9 @@ export default function ChatPage() {
       persistSessions(currentCollegeId, updated);
     } catch (err: any) {
       setChatError(err?.message || "Failed to create new conversation.");
+    } finally {
+      isCreatingSessionRef.current = false;
+      setIsCreatingSession(false);
     }
   };
 
@@ -1436,7 +1445,7 @@ export default function ChatPage() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0B0B0D]">
+    <div className="flex dvh-screen overflow-hidden bg-[var(--bg-main)]">
       {/* Conversation History Sidebar */}
       <ChatSidebar
         sessions={visibleHistorySessions}
@@ -1444,6 +1453,9 @@ export default function ChatPage() {
         activeSessionId={activeSessionId}
         mobileOpen={isMobileMenuOpen}
         onCloseMobile={() => setIsMobileMenuOpen(false)}
+        desktopCollapsed={isDesktopSidebarCollapsed}
+        onToggleDesktopCollapse={() => setIsDesktopSidebarCollapsed((prev) => !prev)}
+        isCreatingSession={isCreatingSession}
         showingArchivedSessions={showingArchivedSessions}
         onToggleArchivedSessions={handleToggleArchivedSessions}
         onOpenSavedAnswers={() => setIsSavedAnswersOpen(true)}
@@ -1496,6 +1508,8 @@ export default function ChatPage() {
         collegeId={collegeId}
         collegeName={collegeName}
         onOpenMenu={() => setIsMobileMenuOpen(true)}
+        desktopCollapsed={isDesktopSidebarCollapsed}
+        onToggleDesktopSidebar={() => setIsDesktopSidebarCollapsed(false)}
         messages={messages}
         conversationSummary={conversationSummary}
         canSaveAnswers={Boolean(user)}

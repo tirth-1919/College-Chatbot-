@@ -39,6 +39,8 @@ interface ChatWindowProps {
   similarConversationCheckError?: boolean;
   onOpenSimilarConversation?: (suggestion: SimilarConversationSuggestionData) => void;
   onOpenMenu?: () => void;
+  desktopCollapsed?: boolean;
+  onToggleDesktopSidebar?: () => void;
 }
 
 type GreetingKey = "greetingMorning" | "greetingAfternoon" | "greetingEvening" | "greetingLateNight";
@@ -65,6 +67,8 @@ export function ChatWindow({
   similarConversationCheckError = false,
   onOpenSimilarConversation,
   onOpenMenu,
+  desktopCollapsed = false,
+  onToggleDesktopSidebar,
 }: ChatWindowProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [greetingKey, setGreetingKey] = useState<GreetingKey | null>(null);
@@ -181,7 +185,7 @@ export function ChatWindow({
     lastAssistantMsg?.follow_up_suggestions ?? [];
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#0B0B0D] overflow-hidden">
+    <div className="flex-1 min-w-0 flex flex-col h-full bg-[var(--bg-main)] overflow-hidden">
       {/* Chat Header - only rendered when a college is connected */}
       <ChatHeader
         collegeName={collegeName}
@@ -191,6 +195,8 @@ export function ChatWindow({
         onOpenSupport={onOpenSupport}
         onOpenSwitchCollege={onOpenSwitchCollege}
         onOpenMenu={onOpenMenu}
+        desktopCollapsed={desktopCollapsed}
+        onToggleDesktopSidebar={onToggleDesktopSidebar}
       />
 
       {conversationSummary && (
@@ -203,7 +209,7 @@ export function ChatWindow({
       )}
 
       {/* Messages Scroll View or Centered Welcome Screen */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 max-w-4xl w-full mx-auto flex flex-col">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 sm:py-6 max-w-4xl w-full mx-auto flex flex-col">
         {messages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center my-auto py-10 px-4">
             {/* Professional Education Illustration: Graduation Cap & Open Book */}

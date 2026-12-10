@@ -1861,7 +1861,7 @@ export default function CollegeProfilePage() {
             {/* Public Profile Card */}
             <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
               {/* Cover Banner */}
-              <div className="relative h-44 rounded-2xl bg-gradient-to-r from-[#18181B] to-[#1F1F23] border border-[#2A2A30] overflow-hidden">
+              <div className="relative h-44 rounded-2xl bg-[var(--bg-input)] border border-[var(--border-color)] overflow-hidden">
                 {formData.cover_image_url ? (
                   <img
                     src={formData.cover_image_url}

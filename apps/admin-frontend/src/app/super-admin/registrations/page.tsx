@@ -185,7 +185,7 @@ export default function RegistrationsQueuePage() {
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Filter by name, domain, tracking code..."
-          className="px-3 py-1.5 rounded-lg border border-[#2A2A30] bg-[#1F1F23] text-xs text-[#F5F5F5] placeholder-[#A1A1AA]/50 focus:outline-none focus:border-[#6366F1] min-w-[220px]"
+          className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-input)] text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-indigo-500 w-full sm:w-64"
         />
       </div>
 

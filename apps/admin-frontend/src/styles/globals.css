@@ -6,26 +6,34 @@
   --bg-main: #FFFFFF;
   --bg-sidebar: #F8FAFC;
   --bg-panel: #F1F5F9;
+  --bg-elevated: #FFFFFF;
   --bg-input: #FFFFFF;
   --border-color: #E2E8F0;
-  --text-primary: #111827;
-  --text-secondary: #64748B;
-  --text-muted: #94A3B8;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
   --hover-subtle: #E2E8F0;
   --code-bg: #F1F5F9;
+  --accent-primary: #4F46E5;
+  --accent-hover: #4338CA;
+  --accent-soft: rgba(79, 70, 229, 0.1);
 }
 
 html.dark {
-  --bg-main: #000000;
-  --bg-sidebar: #111111;
-  --bg-panel: #161616;
-  --bg-input: #1F1F1F;
-  --border-color: #2A2A2A;
-  --text-primary: #FFFFFF;
+  --bg-main: #09090B;
+  --bg-sidebar: #111114;
+  --bg-panel: #18181B;
+  --bg-elevated: #18181B;
+  --bg-input: #1F1F23;
+  --border-color: #27272A;
+  --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
   --text-muted: #71717A;
-  --hover-subtle: #222222;
-  --code-bg: #1F1F23;
+  --hover-subtle: #27272A;
+  --code-bg: #18181B;
+  --accent-primary: #6366F1;
+  --accent-hover: #4F46E5;
+  --accent-soft: rgba(99, 102, 241, 0.14);
 }
 
 html {
@@ -253,7 +261,7 @@ html.light input, html.light textarea, html.light select {
 html,
 body {
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 img,
@@ -264,16 +272,26 @@ video {
 }
 
 button,
-a,
-input,
-textarea,
-select {
-  min-height: 44px;
-}
-
-button,
 a {
   -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    min-height: 44px;
+  }
+}
+
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.dvh-screen {
+  height: 100vh;
+  height: 100dvh;
 }
 
 input,
