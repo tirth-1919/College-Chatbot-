@@ -498,7 +498,7 @@ export default function CrawlerManagementPage() {
                     <span className="text-[#10B981]">SHA: {p.content_hash.substring(0, 8)}</span>
                   </div>
                   <p className="text-[11px] text-[#A1A1AA] line-clamp-1 italic">
-                    "{p.cleaned_text.substring(0, 100)}..."
+                    &ldquo;{p.cleaned_text.substring(0, 100)}...&rdquo;
                   </p>
                 </div>
               ))

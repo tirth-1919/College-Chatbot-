@@ -845,26 +845,35 @@ async def send_chat_message(
     # Prefer actual_model from richer result dict, fall back to model_used
     model_used = rag_result.get("actual_model") or rag_result.get("model_used")
 
-    # Only save assistant message if generation succeeded (not complete failure)
+    # Never persist or return a blank assistant message.
+    answer_text = (rag_result.get("answer_text") or "").strip()
+    is_verified = bool(rag_result.get("is_verified", False))
+    answer_source_type = rag_result.get("answer_source_type", "NO_RELIABLE_INFORMATION")
     actual_provider = rag_result.get("actual_provider", "")
-    if actual_provider == "UNAVAILABLE":
-        # Still persist the message so the user sees the controlled error response
-        pass
+    fallback_reason = rag_result.get("fallback_reason")
+    if not answer_text:
+        from app.services.multilingual_config import multilingual_config
+
+        answer_text = multilingual_config.get_fallback_message(lang)
+        is_verified = False
+        answer_source_type = "NO_RELIABLE_INFORMATION"
+        actual_provider = "UNAVAILABLE"
+        fallback_reason = fallback_reason or "empty_response"
 
     assistant_msg = ChatMessage(
         id=uuid.uuid4(),
         session_id=session_id,
         sender_role="assistant",
-        message_text=rag_result["answer_text"],
-        is_verified=rag_result["is_verified"],
-        answer_source_type=rag_result["answer_source_type"],
+        message_text=answer_text,
+        is_verified=is_verified,
+        answer_source_type=answer_source_type,
         source_citations=rag_result["source_citations"],
         token_count=rag_result["token_count"],
         model_used=model_used,
         answer_mode=rag_result.get("answer_mode"),
-        actual_provider=rag_result.get("actual_provider"),
+        actual_provider=actual_provider,
         actual_model=rag_result.get("actual_model"),
-        fallback_reason=rag_result.get("fallback_reason"),
+        fallback_reason=fallback_reason,
         attempt_count=rag_result.get("attempt_count", 0),
         request_duration_ms=rag_result.get("request_duration_ms"),
     )

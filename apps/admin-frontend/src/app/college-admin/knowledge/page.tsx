@@ -177,7 +177,7 @@ export default function KnowledgeBaseExplorerPage() {
       cell: (item) => (
         <div className="max-w-md sm:max-w-xl py-1">
           <p className="text-xs text-[#D4D4D8] leading-relaxed line-clamp-2">
-            "{item.chunk_text}"
+            &ldquo;{item.chunk_text}&rdquo;
           </p>
         </div>
       ),

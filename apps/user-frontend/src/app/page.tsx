@@ -87,7 +87,7 @@ export default function LandingPage() {
               </div>
               <h3 className="text-base font-semibold text-[#F5F5F5] mb-2">2. Hybrid Vector Retrieval</h3>
               <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                When you ask a question, our PostgreSQL pgvector engine searches only your selected college's published knowledge chunks.
+                When you ask a question, our PostgreSQL pgvector engine searches only your selected college&apos;s published knowledge chunks.
               </p>
             </div>
 
@@ -142,7 +142,7 @@ export default function LandingPage() {
             </div>
             <h3 className="text-base font-semibold text-[#F5F5F5] mb-2">Voice Input & Output</h3>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Speak your question directly using your microphone and listen to the assistant's answer with native text-to-speech.
+              Speak your question directly using your microphone and listen to the assistant&apos;s answer with native text-to-speech.
             </p>
           </div>
         </div>

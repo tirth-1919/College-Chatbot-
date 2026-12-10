@@ -59,7 +59,7 @@ describe("Super Admin System Health page", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(window, "setInterval").mockReturnValue(1);
+    vi.spyOn(window, "setInterval").mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
     vi.spyOn(window, "clearInterval").mockImplementation(() => undefined);
     container = document.createElement("div");
     document.body.appendChild(container);

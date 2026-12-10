@@ -21,6 +21,7 @@ WINDOWS_TESSERACT_PATHS = [
     os.path.expanduser(r"~\AppData\Local\Programs\Tesseract-OCR\tesseract.exe"),
 ]
 OCR_CALL_TIMEOUT_SECONDS = 60
+OCR_CALL_TIMEOUT_SECONDS = 60
 
 
 class TesseractOCREngine:

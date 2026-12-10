@@ -24,6 +24,14 @@ from app.services.classifier_service import classifier_service
 logger = logging.getLogger(__name__)
 
 
+def _is_valid_embedding(vector: Any) -> bool:
+    """Return whether a stored or newly generated vector matches pgvector."""
+    try:
+        return vector is not None and len(vector) == embedding_service.DIMENSION
+    except (TypeError, AttributeError):
+        return False
+
+
 class KnowledgeService:
     """Enterprise knowledge processing, review lifecycle, and vector indexing manager."""
 
@@ -141,7 +149,7 @@ class KnowledgeService:
                 old_embedding_matches = (
                     existing_chunk is not None
                     and old_metadata.get("embedding_model") == embedding_service.model_name
-                    and existing_chunk.embedding is not None
+                    and _is_valid_embedding(existing_chunk.embedding)
                 )
                 try:
                     embedding_vector = (
@@ -152,6 +160,8 @@ class KnowledgeService:
                 except Exception as exc:
                     logger.error("Website knowledge indexing failed for college %s page %s: %s", college_id, page.id, exc)
                     raise RuntimeError(f"Embedding generation failed for website chunk: {exc}") from exc
+                if not _is_valid_embedding(embedding_vector):
+                    raise RuntimeError("Website embedding vector has an invalid dimension.")
 
                 if existing_chunk:
                     existing_chunk.source_url = p_chunk.source_url
@@ -317,9 +327,24 @@ class KnowledgeService:
                 existing_chunk = existing.scalar_one_or_none()
                 if existing_chunk and (
                     (existing_chunk.chunk_metadata or {}).get("embedding_model") == embedding_service.model_name
-                    and existing_chunk.embedding is not None
+                    and _is_valid_embedding(existing_chunk.embedding)
                 ):
-                    chunks_skipped += 1
+                    if existing_chunk.status in {"STALE", "SUPERSEDED", "FAILED"}:
+                        existing_chunk.source_url = p_chunk.source_url
+                        existing_chunk.page_number = page.page_number
+                        existing_chunk.category = p_chunk.category
+                        existing_chunk.heading = p_chunk.heading
+                        existing_chunk.chunk_text = p_chunk.chunk_text
+                        existing_chunk.chunk_metadata = {
+                            **(p_chunk.metadata or {}),
+                            "embedding_model": embedding_service.model_name,
+                        }
+                        existing_chunk.status = "PENDING_REVIEW"
+                        existing_chunk.is_active = False
+                        existing_chunk.updated_at = datetime.now(timezone.utc)
+                        chunks_created += 1
+                    else:
+                        chunks_skipped += 1
                     continue
 
                 try:
@@ -327,6 +352,8 @@ class KnowledgeService:
                 except Exception as exc:
                     logger.error("Document knowledge indexing failed for college %s document %s page %s: %s", college_id, document_id, page.id, exc)
                     raise RuntimeError(f"Embedding generation failed for document chunk: {exc}") from exc
+                if not _is_valid_embedding(embedding_vector):
+                    raise RuntimeError("Document embedding vector has an invalid dimension.")
 
                 if existing_chunk:
                     existing_chunk.source_url = p_chunk.source_url

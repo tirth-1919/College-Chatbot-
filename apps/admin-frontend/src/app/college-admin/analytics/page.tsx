@@ -326,7 +326,7 @@ export default function CollegeAnalyticsPage() {
                 >
                   <div className="flex items-start gap-2.5">
                     <div className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] mt-1.5 shrink-0" />
-                    <span className="text-[#D4D4D8] italic">"{questionText}"</span>
+                    <span className="text-[#D4D4D8] italic">&ldquo;{questionText}&rdquo;</span>
                   </div>
                   {count && (
                     <span className="text-[10px] font-mono text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded shrink-0">

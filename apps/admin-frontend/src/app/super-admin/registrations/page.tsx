@@ -358,7 +358,7 @@ export default function RegistrationsQueuePage() {
             <CheckCircle className="h-6 w-6" />
           </div>
           <h3 className="text-sm font-semibold text-[#F5F5F5] mb-1">
-            No Registrations in "{statusFilter}" State
+            No Registrations in &ldquo;{statusFilter}&rdquo; State
           </h3>
           <p className="text-xs text-[#A1A1AA] max-w-sm mx-auto">
             All onboarding applications matching this status filter have been processed.

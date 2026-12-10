@@ -1464,21 +1464,34 @@ async def delete_document(
 
 @router.get(
     "/documents/raw/{college_id}/{document_id}.pdf",
-    summary="Local fallback binary file streaming for authorized documents",
+    summary="Authorized binary file streaming for tenant documents",
 )
 async def stream_local_document(
     college_id: uuid.UUID,
     document_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
+    ctx: CollegeTenantContext = Depends(get_college_context),
 ):
-    """Streams local fallback document binary with PDF Content-Type."""
-    storage_path = f"{college_id}/{document_id}.pdf"
+    """Streams an authorized tenant document binary with PDF Content-Type."""
+    if ctx.college.id != college_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-tenant document access denied.",
+        )
+    repo = CollegeAdminRepository(ctx.session)
+    doc = await repo.get_document(ctx.college.id, document_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+    storage_path = doc.storage_path or f"{ctx.college.id}/{document_id}.pdf"
     try:
-        data = await document_storage_service.get_file_bytes(college_id, storage_path)
+        data = await document_storage_service.get_file_bytes(ctx.college.id, storage_path)
         return Response(
             content=data,
             media_type="application/pdf",
-            headers={"Content-Disposition": f"inline; filename={document_id}.pdf"},
+            headers={
+                "Content-Disposition": f"inline; filename={document_id}.pdf",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document binary not found.")

@@ -503,7 +503,21 @@ class WebsiteCrawlerService:
             except httpx.TimeoutException:
                 return {"success": False, "error": "Request timed out."}
             except Exception as ex:
-                return {"success": False, "error": str(ex)}
+                err_text = str(ex)
+                lowered = err_text.lower()
+                if (
+                    "certificate_verify_failed" in lowered
+                    or "certificate verify failed" in lowered
+                    or "certificate has expired" in lowered
+                    or "ssl" in type(ex).__name__.lower()
+                    or "tlsv1" in lowered
+                ):
+                    return {
+                        "success": False,
+                        "error": f"TLS certificate verification failed (expired or invalid certificate): {err_text}",
+                        "error_type": "TLS_CERTIFICATE_ERROR",
+                    }
+                return {"success": False, "error": err_text}
 
         return {"success": False, "error": f"Exceeded maximum redirects ({max_redirects})."}
 

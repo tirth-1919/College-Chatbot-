@@ -203,9 +203,15 @@ class DocumentProcessingService:
             pages_list = extraction_res["pages"]
             ocr_applied = extraction_res["ocr_applied"]
             if not pages_list or not any(
-                len((page.extracted_text or "").strip()) >= 40 for page in pages_list
+                len((getattr(page, "extracted_text", None) or "").strip()) >= 40
+                or len((getattr(page, "tables_markdown", None) or "").strip()) >= 20
+                for page in pages_list
             ):
                 raise ValueError("PDF extraction produced no usable page evidence.")
+            if total_pages and len(pages_list) != total_pages:
+                raise ValueError(
+                    f"Incomplete PDF extraction: extracted {len(pages_list)} of {total_pages} physical pages."
+                )
 
             # 3. Save page records into database
             async with tenant_session(college_id=college_id) as session:

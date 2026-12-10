@@ -174,6 +174,45 @@ async def list_colleges(
 
 
 @router.get(
+    "/discover",
+    response_model=APIResponse[dict],
+    summary="Dynamic college discovery across registered institutions",
+    dependencies=[Depends(rate_limit(max_requests=30, window_seconds=60))],
+)
+async def discover_colleges(
+    q: str = Query(..., min_length=2, max_length=160, description="College name, abbreviation, domain, or partial query"),
+    session: AsyncSession = Depends(get_db),
+):
+    """Discover colleges dynamically from the registry without auto-creating tenants."""
+    ranked = await CollegeRepository(session).discover_colleges(q, limit=5)
+    matches = [
+        {
+            "id": str(college.id),
+            "name": college.name,
+            "slug": college.slug,
+            "official_domain": college.official_domain,
+            "status": college.status,
+            "is_active": college.is_active,
+            "discovery_state": state,
+            "score": score,
+        }
+        for college, score, state in ranked
+    ]
+    top_state = matches[0]["discovery_state"] if matches else "NOT_REGISTERED"
+    clarification_needed = len(matches) > 1 and (matches[0]["score"] - matches[1]["score"] < 0.12)
+    return APIResponse(
+        success=True,
+        message=f"Found {len(matches)} matching institution(s)",
+        data={
+            "query": q,
+            "discovery_state": top_state,
+            "clarification_needed": clarification_needed,
+            "matches": matches,
+        },
+    )
+
+
+@router.get(
     "/{college_id_or_slug}",
     response_model=APIResponse[CollegeResponse],
     summary="Get single college profile",

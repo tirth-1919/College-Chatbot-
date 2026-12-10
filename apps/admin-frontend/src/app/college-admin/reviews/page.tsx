@@ -242,7 +242,7 @@ export default function KnowledgeReviewQueuePage() {
               {/* Chunk Content */}
               <div className="p-4 rounded-xl bg-[#0B0B0D] border border-[#1F1F23]">
                 <p className="text-xs text-[#F5F5F5] leading-relaxed whitespace-pre-wrap font-sans">
-                  "{chunk.chunk_text}"
+                  &ldquo;{chunk.chunk_text}&rdquo;
                 </p>
               </div>
 

@@ -248,6 +248,7 @@ export default function ChatPage() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState(false);
   const [isCreatingSession, setIsCreatingSession] = useState(false);
+  const [lastFailedQuestion, setLastFailedQuestion] = useState<string | null>(null);
   const isCreatingSessionRef = useRef(false);
   const [similarTopicLookup, setSimilarTopicLookup] = useState<{
     sessionId: string;
@@ -881,7 +882,7 @@ export default function ChatPage() {
         id: generateUUID(),
         session_id: "pending",
         sender_role: "assistant",
-        message_text: getUnmatchedCollegeReply(trimmed),
+        message_text: getUnmatchedCollegeReply(trimmed, lang),
         is_verified: false,
         answer_source_type: "AI_GUIDANCE",
         source_citations: [],
@@ -985,7 +986,8 @@ export default function ChatPage() {
       setIsLoading(false);
       if (collegeIdRef.current !== currentCollegeId) return;
 
-      if (res.success && res.data) {
+      if (res.success && res.data && res.data.message_text?.trim()) {
+        setLastFailedQuestion(null);
         const assistantMsg = res.data;
         const allMessages = [...updatedWithUser, assistantMsg];
         setMessages(allMessages);
@@ -1028,12 +1030,19 @@ export default function ChatPage() {
           persistActiveSession(currentCollegeId, null);
           setChatError("This conversation is no longer available. Start a new chat to continue.");
         } else {
-          setChatError(withRequestId(res.error || "Unable to send the message.", res.requestId));
+          setLastFailedQuestion(trimmed);
+          setChatError(
+            withRequestId(
+              res.error || "The assistant returned an empty or unavailable response. Please retry.",
+              res.requestId
+            )
+          );
         }
       }
     } catch (err) {
       setIsLoading(false);
       setMessages(currentMsgs);
+      setLastFailedQuestion(trimmed);
       setChatError(err instanceof Error ? err.message : "Unable to send the message.");
     }
   };
@@ -1543,13 +1552,36 @@ export default function ChatPage() {
         onStayWithCollege={handleStayWithCollege}
       />
 
-      {/* Global Error Banner */}
+      {/* Global Error Banner with Retry */}
       {chatError && (
         <div
           role="alert"
-          className="fixed bottom-5 right-5 z-50 max-w-md rounded-lg border border-red-500/40 bg-red-950/90 px-4 py-3 text-sm text-red-100 shadow-lg"
+          className="fixed bottom-5 right-5 z-50 max-w-md rounded-xl border border-red-500/40 bg-red-950/95 px-4 py-3 text-sm text-red-100 shadow-xl flex items-center justify-between gap-3"
         >
-          {chatError}
+          <span className="min-w-0 break-words">{chatError}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {lastFailedQuestion && !isLoading && (
+              <button
+                type="button"
+                onClick={() => {
+                  const retryText = lastFailedQuestion;
+                  setChatError(null);
+                  void handleSendMessage(retryText);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium transition"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setChatError(null)}
+              aria-label="Dismiss error"
+              className="px-1.5 py-0.5 rounded hover:bg-red-900/60 text-red-200 text-xs"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 
