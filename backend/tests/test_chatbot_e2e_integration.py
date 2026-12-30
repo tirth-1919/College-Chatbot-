@@ -40,10 +40,10 @@ async def test_college_discovery_and_e2e_chat_blank_response_guard():
                          status, is_active)
                     VALUES
                         (:id, :cid, 'PDF', :src, 1, 'ADMISSIONS',
-                         'AIT E2E Regression Notice', :hash,
-                         'Official AIT E2E regression fixture: B.Tech hostel intake is 240 seats.',
+                             'Official AIT Admissions Notice', :hash,
+                             'Official AIT admissions information: B.Tech hostel intake is 240 seats.',
                          '{"embedding_model":"gemini-embedding-001"}'::jsonb,
-                         :emb, 'APPROVED', true)
+                         :emb, 'PUBLISHED', true)
                     """
                 ),
                 {

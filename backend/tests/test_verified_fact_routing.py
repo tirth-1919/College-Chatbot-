@@ -13,6 +13,7 @@ from app.services.multilingual_config import multilingual_config
 from app.services.question_intent_service import classify_question
 from app.services.rag_service import RAGService
 from app.services.structured_fact_service import retrieve_approved_facts
+from app.services.content_eligibility import is_chunk_retrieval_eligible
 
 
 class _Scalars:
@@ -504,13 +505,44 @@ async def test_pdf_fact_citation_uses_real_document_name_and_page():
     session = _Session(
         college_id,
         facts=[fact],
-        documents=[(document_id, "Approved Admission Guide.pdf")],
+        documents=[(document_id, "Approved Admission Guide.pdf", "Approved Admission Guide", "COMPLETED")],
     )
     result = await retrieve_approved_facts(session, college_id, "admission process")
 
     assert result.matches[0].citation()["title"] == "Approved Admission Guide.pdf"
     assert result.matches[0].citation()["page_number"] == 7
     assert result.matches[0].citation()["source_document_id"] == str(document_id)
+
+
+@pytest.mark.asyncio
+async def test_explicit_synthetic_structured_facts_are_not_retrieved():
+    college_id = uuid.uuid4()
+    facts = [
+        _fact(college_id, "Hostel fee", "Synthetic audit value INR 60000"),
+        _fact(college_id, "Admission process", "Submit the application online."),
+    ]
+    result = await retrieve_approved_facts(_Session(college_id, facts=facts), college_id, "hostel fee admission")
+    assert all("Synthetic" not in match.fact.fact_value for match in result.matches)
+
+
+def test_synthetic_or_ineligible_chunks_are_rejected_without_false_testimonial_match():
+    ordinary = SimpleNamespace(
+        chunk_text="The college publishes student testimonials each year.",
+        heading="Student testimonials",
+        chunk_metadata={},
+    )
+    synthetic = SimpleNamespace(
+        chunk_text="Official hostel fees are INR 60000.",
+        heading="Fees",
+        chunk_metadata={"original_filename": "AIT_Production_E2E_Audit.pdf"},
+    )
+    explicitly_blocked = SimpleNamespace(
+        chunk_text="Real admissions information.", heading="Admissions",
+        chunk_metadata={"retrieval_eligible": False},
+    )
+    assert is_chunk_retrieval_eligible(ordinary)
+    assert not is_chunk_retrieval_eligible(synthetic)
+    assert not is_chunk_retrieval_eligible(explicitly_blocked)
 
 
 @pytest.mark.asyncio

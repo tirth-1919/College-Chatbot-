@@ -86,6 +86,25 @@ async def test_managed_patterns_are_matched_as_literal_phrases():
 
 
 @pytest.mark.asyncio
+async def test_student_vector_retrieval_queries_published_chunks_only():
+    college_id = uuid.uuid4()
+    result = MagicMock()
+    result.all.return_value = []
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+    with patch(
+        "app.services.rag_service.embedding_service.get_embedding",
+        new=AsyncMock(return_value=[0.1] * 768),
+    ):
+        assert await RAGService()._retrieve_candidate_chunks(
+            college_id, "admissions", session, 0.7
+        ) == []
+    assert session.execute.await_count == 1
+    params = session.execute.await_args.args[0].compile().params
+    assert any(value == ["PUBLISHED"] for value in params.values())
+
+
+@pytest.mark.asyncio
 async def test_rag_additive_managed_pattern_blocks_without_disabling_baseline(monkeypatch):
     rag = RAGService()
     session = AsyncMock()

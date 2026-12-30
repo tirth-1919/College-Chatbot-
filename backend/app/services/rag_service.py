@@ -30,6 +30,7 @@ from app.services.question_intent_service import (
     is_institutional_question,
 )
 from app.services.structured_fact_service import FactRetrieval, retrieve_approved_facts
+from app.services.content_eligibility import is_chunk_retrieval_eligible
 
 logger = logging.getLogger(__name__)
 
@@ -604,16 +605,12 @@ class RAGService:
         rows = list(result.all())
 
         if not rows:
-            result = await session.execute(
-                candidate_statement(["APPROVED", "PUBLISHED"])
-            )
-            rows = list(result.all())
-
-        if not rows:
             return []
 
         scored_chunks: List[Tuple[KnowledgeChunk, float]] = []
         for chunk, similarity in rows:
+            if not is_chunk_retrieval_eligible(chunk):
+                continue
             if similarity is None:
                 logger.warning(
                     "Skipping unembedded chunk %s for college %s; no deterministic fallback is allowed for live retrieval.",
@@ -651,14 +648,17 @@ class RAGService:
         published_evidence_ids: set[uuid.UUID] = set()
         if evidence_ids:
             evidence_result = await session.execute(
-                select(KnowledgeChunk.id).where(
+                select(KnowledgeChunk).where(
                     KnowledgeChunk.id.in_(evidence_ids),
                     KnowledgeChunk.college_id == college_id,
                     KnowledgeChunk.status == "PUBLISHED",
                     KnowledgeChunk.is_active.is_(True),
                 )
             )
-            published_evidence_ids = set(evidence_result.scalars().all())
+            published_evidence_ids = {
+                evidence.id for evidence in evidence_result.scalars().all()
+                if is_chunk_retrieval_eligible(evidence)
+            }
 
         return [
             (chunk, score)

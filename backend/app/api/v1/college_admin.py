@@ -37,6 +37,7 @@ from app.dependencies.auth import get_current_user, require_role
 from app.services.url_validator import (
     validate_url_security,
     is_url_in_college_domain,
+    normalize_url,
     SSRFProtectionError,
     DomainBoundaryError,
 )
@@ -674,9 +675,10 @@ async def create_website_source(
 ):
     """Registers an official website URL for automated crawling."""
     college = ctx.college
+    canonical_url = normalize_url(req.base_url)
     # 1. SSRF & Scheme/Port/Host Security Validation
     try:
-        validate_url_security(req.base_url)
+        validate_url_security(canonical_url)
     except SSRFProtectionError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -689,20 +691,26 @@ async def create_website_source(
         )
 
     # 2. Strict Tenant Domain Boundary Validation
-    if not is_url_in_college_domain(req.base_url, college.official_domain, req.allowed_subdomains):
+    if not is_url_in_college_domain(canonical_url, college.official_domain, req.allowed_subdomains):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                f"Domain Boundary Violation: Target URL '{req.base_url}' must belong to the verified "
+                f"Domain Boundary Violation: Target URL '{canonical_url}' must belong to the verified "
                 f"college domain '{college.official_domain}' or permitted subdomains."
             ),
         )
+
+    existing_sources = (await ctx.session.execute(
+        select(WebsiteSource.base_url).where(WebsiteSource.college_id == college.id)
+    )).scalars().all()
+    if any(normalize_url(url) == canonical_url for url in existing_sources):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A website source with this canonical URL already exists for this college.")
 
     repo = CollegeAdminRepository(ctx.session)
     source = WebsiteSource(
         id=uuid.uuid4(),
         college_id=college.id,
-        base_url=req.base_url.strip(),
+        base_url=canonical_url,
         allowed_subdomains=req.allowed_subdomains.strip() if req.allowed_subdomains else None,
         max_depth=req.max_depth,
         max_pages=req.max_pages,
@@ -730,7 +738,25 @@ async def update_website_source(
     """Updates crawling parameters or active state for a website source."""
     college = ctx.college
     repo = CollegeAdminRepository(ctx.session)
-    updated = await repo.update_website_source(college.id, source_id, req.model_dump(exclude_unset=True))
+    updates = req.model_dump(exclude_unset=True)
+    source = await repo.get_website_source(college.id, source_id)
+    if not source:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
+    if updates.get("base_url"):
+        canonical_url = normalize_url(updates["base_url"])
+        try:
+            validate_url_security(canonical_url)
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid website URL target: {exc}") from exc
+        if not is_url_in_college_domain(canonical_url, college.official_domain, updates.get("allowed_subdomains", source.allowed_subdomains)):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Website URL must belong to the verified college domain or permitted subdomains.")
+        existing_sources = (await ctx.session.execute(
+            select(WebsiteSource.id, WebsiteSource.base_url).where(WebsiteSource.college_id == college.id)
+        )).all()
+        if any(other_id != source_id and normalize_url(url) == canonical_url for other_id, url in existing_sources):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A website source with this canonical URL already exists for this college.")
+        updates["base_url"] = canonical_url
+    updated = await repo.update_website_source(college.id, source_id, updates)
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Website source not found.")
 

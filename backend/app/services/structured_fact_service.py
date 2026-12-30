@@ -15,6 +15,7 @@ from app.services.question_intent_service import (
     classify_question,
     specific_facility_terms,
 )
+from app.services.content_eligibility import is_synthetic_content
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,7 @@ async def retrieve_approved_facts(
         for fact, score in group
     ]
     selected_all.sort(key=lambda item: (-item[1], item[0].fact_key.casefold(), str(item[0].id)))
-    selected = selected_all[:limit]
+    selected = selected_all
 
     pdf_ids = {
         fact.source_id for fact, _ in selected
@@ -127,16 +128,39 @@ async def retrieve_approved_facts(
         if fact.source_type.upper() == "PDF"
     )
     document_names: Dict[uuid.UUID, str] = {}
+    eligible_pdf_ids: set[uuid.UUID] = set()
     if pdf_ids:
         documents = await session.execute(
-            select(Document.id, Document.original_filename).where(
+            select(Document.id, Document.original_filename, Document.title, Document.processing_status).where(
                 Document.college_id == college_id,
                 Document.id.in_(pdf_ids),
             )
         )
-        document_names = {
-            document_id: filename for document_id, filename in documents.all()
-        }
+        for document_id, filename, title, processing_status in documents.all():
+            if processing_status in {"FAILED", "DELETED"} or is_synthetic_content(filename, title):
+                continue
+            eligible_pdf_ids.add(document_id)
+            document_names[document_id] = filename
+
+    def fact_is_eligible(fact: ExtractedFact) -> bool:
+        if is_synthetic_content(fact.category, fact.fact_key, fact.fact_value):
+            return False
+        return fact.source_type.upper() != "PDF" or fact.source_id in eligible_pdf_ids
+
+    selected = [(fact, score) for fact, score in selected if fact_is_eligible(fact)]
+    filtered_conflict_groups = [
+        [(fact, score) for fact, score in group if fact_is_eligible(fact)]
+        for group in conflict_groups
+    ]
+    conflict_groups = []
+    for group in filtered_conflict_groups:
+        distinct_values = {re.sub(r"\s+", " ", fact.fact_value.casefold()).strip() for fact, _ in group}
+        if len(distinct_values) > 1:
+            conflict_groups.append(group)
+        else:
+            selected.extend(group)
+    selected.sort(key=lambda item: (-item[1], item[0].fact_key.casefold(), str(item[0].id)))
+    selected = selected[:limit]
 
     def make_match(fact: ExtractedFact, score: int) -> FactMatch:
         page = re.search(r"\bpage\s+(\d+)\b", fact.fact_key, re.IGNORECASE)

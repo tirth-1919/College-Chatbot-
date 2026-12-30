@@ -109,7 +109,12 @@ async def test_rag_skips_faq_answer_when_cited_evidence_is_no_longer_published(e
     candidate_result = Mock()
     candidate_result.all.return_value = [(chunk, 0.95)]
     evidence_result = Mock()
-    evidence_result.scalars.return_value.all.return_value = [source_id] if evidence_available else []
+    evidence_chunk = KnowledgeChunk(
+        id=source_id, college_id=college_id, source_type="PDF", source_id=uuid.uuid4(),
+        category="ADMISSIONS", chunk_text="Current official evidence.",
+        status="PUBLISHED", is_active=True, chunk_metadata={"original_filename": "notice.pdf"},
+    )
+    evidence_result.scalars.return_value.all.return_value = [evidence_chunk] if evidence_available else []
     session = SimpleNamespace(execute=AsyncMock(side_effect=[candidate_result, evidence_result]))
     with patch("app.services.rag_service.embedding_service.get_embedding", new=AsyncMock(return_value=[0.3] * 768)):
         retrieved = await rag_service._retrieve_candidate_chunks(college_id, "question", session, 0.7)

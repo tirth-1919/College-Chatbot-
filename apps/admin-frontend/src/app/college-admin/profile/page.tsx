@@ -287,35 +287,36 @@ export default function CollegeProfilePage() {
   // Completion calculation
   const completion = useMemo(() => {
     const fields = [
-      { key: "name", label: "Institution Name", weight: 8, filled: !!formData.name.trim() },
-      { key: "official_domain", label: "Official Domain", weight: 8, filled: !!formData.official_domain.trim() },
-      { key: "contact_email", label: "Contact Email", weight: 8, filled: !!formData.contact_email.trim() },
-      { key: "contact_phone", label: "Official Phone", weight: 5, filled: !!formData.contact_phone.trim() },
-      { key: "logo_url", label: "College Profile Photo", weight: 6, filled: !!formData.logo_url.trim() },
-      { key: "cover_image_url", label: "Cover Image", weight: 5, filled: !!formData.cover_image_url.trim() },
-      { key: "institution_type", label: "Institution Type", weight: 4, filled: !!formData.institution_type.trim() },
-      { key: "established_year", label: "Established Year", weight: 4, filled: !!formData.established_year.trim() },
-      { key: "website_url", label: "Official Website", weight: 4, filled: !!formData.website_url.trim() },
-      { key: "city", label: "City", weight: 5, filled: !!formData.city.trim() },
-      { key: "state", label: "State", weight: 5, filled: !!formData.state.trim() },
-      { key: "postal_code", label: "Postal PIN Code", weight: 4, filled: !!formData.postal_code.trim() },
-      { key: "maps_url", label: "Google Maps URL", weight: 3, filled: !!formData.maps_url.trim() },
-      { key: "admission_email", label: "Admission Email", weight: 4, filled: !!formData.admission_email.trim() },
-      { key: "working_hours", label: "Office Hours", weight: 3, filled: !!formData.working_hours.trim() },
-      { key: "affiliated_university", label: "Affiliated University", weight: 4, filled: !!formData.affiliated_university.trim() },
-      { key: "naac_grade", label: "NAAC Grade", weight: 4, filled: !!formData.naac_grade.trim() },
-      { key: "short_description", label: "Short Description", weight: 4, filled: !!formData.short_description.trim() },
-      { key: "about_text", label: "About Text", weight: 4, filled: !!formData.about_text.trim() },
-      { key: "vision", label: "Vision", weight: 3, filled: !!formData.vision.trim() },
-      { key: "mission", label: "Mission", weight: 3, filled: !!formData.mission.trim() },
-      { key: "leader_name", label: "Principal/Director", weight: 4, filled: !!formData.leader_name.trim() },
+      { key: "name", label: "Institution Name", required: true, weight: 1, filled: !!formData.name.trim() },
+      { key: "official_domain", label: "Official Domain", required: true, weight: 1, filled: !!formData.official_domain.trim() },
+      { key: "contact_email", label: "Contact Email", required: false, weight: 1, filled: !!formData.contact_email.trim() },
+      { key: "contact_phone", label: "Official Phone", required: false, weight: 1, filled: !!formData.contact_phone.trim() },
+      { key: "logo_url", label: "College Profile Photo", required: false, weight: 1, filled: !!formData.logo_url.trim() },
+      { key: "cover_image_url", label: "Cover Image", required: false, weight: 1, filled: !!formData.cover_image_url.trim() },
+      { key: "institution_type", label: "Institution Type", required: false, weight: 1, filled: !!formData.institution_type.trim() },
+      { key: "established_year", label: "Established Year", required: false, weight: 1, filled: !!formData.established_year.trim() },
+      { key: "website_url", label: "Official Website", required: false, weight: 1, filled: !!formData.website_url.trim() },
+      { key: "city", label: "City", required: false, weight: 1, filled: !!formData.city.trim() },
+      { key: "state", label: "State", required: false, weight: 1, filled: !!formData.state.trim() },
+      { key: "postal_code", label: "Postal PIN Code", required: false, weight: 1, filled: !!formData.postal_code.trim() },
+      { key: "maps_url", label: "Google Maps URL", required: false, weight: 1, filled: !!formData.maps_url.trim() },
+      { key: "admission_email", label: "Admission Email", required: false, weight: 1, filled: !!formData.admission_email.trim() },
+      { key: "working_hours", label: "Office Hours", required: false, weight: 1, filled: !!formData.working_hours.trim() },
+      { key: "affiliated_university", label: "Affiliated University", required: false, weight: 1, filled: !!formData.affiliated_university.trim() },
+      { key: "naac_grade", label: "NAAC Grade", required: false, weight: 1, filled: !!formData.naac_grade.trim() },
+      { key: "short_description", label: "Short Description", required: false, weight: 1, filled: !!formData.short_description.trim() },
+      { key: "about_text", label: "About Text", required: false, weight: 1, filled: !!formData.about_text.trim() },
+      { key: "vision", label: "Vision", required: false, weight: 1, filled: !!formData.vision.trim() },
+      { key: "mission", label: "Mission", required: false, weight: 1, filled: !!formData.mission.trim() },
+      { key: "leader_name", label: "Principal/Director", required: false, weight: 1, filled: !!formData.leader_name.trim() },
     ];
 
-    const totalWeight = fields.reduce((sum, f) => sum + f.weight, 0);
-    const completedWeight = fields.filter((f) => f.filled).reduce((sum, f) => sum + f.weight, 0);
+    const requiredFields = fields.filter((field) => field.required);
+    const totalWeight = requiredFields.reduce((sum, f) => sum + f.weight, 0);
+    const completedWeight = requiredFields.filter((f) => f.filled).reduce((sum, f) => sum + f.weight, 0);
     const percentage = Math.round((completedWeight / totalWeight) * 100);
 
-    return { percentage, fields };
+    return { percentage, fields, optionalMissing: fields.filter((field) => !field.required && !field.filled) };
   }, [formData]);
 
   // Form field updater helper
@@ -668,7 +669,7 @@ export default function CollegeProfilePage() {
         <div className="md:col-span-2 p-4 rounded-2xl border border-[#2A2A30] bg-[#111114] flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[#F5F5F5]">Profile Completion</span>
+              <span className="text-xs font-semibold text-[#F5F5F5]">Required Profile Completion</span>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#10B981]/10 text-[#10B981] font-bold">
                 {completion.percentage}% Completed
               </span>
@@ -690,18 +691,18 @@ export default function CollegeProfilePage() {
           </div>
 
           <div className="flex flex-wrap gap-2 text-[11px] text-[#A1A1AA]">
-            <span>Missing:</span>
+            <span>{completion.percentage < 100 ? "Required:" : "Optional details:"}</span>
             {completion.fields
-              .filter((f) => !f.filled)
+              .filter((f) => !f.filled && (completion.percentage < 100 ? f.required : !f.required))
               .slice(0, 4)
               .map((f) => (
                 <span key={f.key} className="px-1.5 py-0.5 rounded bg-[#1F1F23] text-[#71717A]">
                   {f.label}
                 </span>
               ))}
-            {completion.fields.filter((f) => !f.filled).length > 4 && (
+            {completion.fields.filter((f) => !f.filled && (completion.percentage < 100 ? f.required : !f.required)).length > 4 && (
               <span className="text-[#71717A]">
-                +{completion.fields.filter((f) => !f.filled).length - 4} more
+                +{completion.fields.filter((f) => !f.filled && (completion.percentage < 100 ? f.required : !f.required)).length - 4} more
               </span>
             )}
           </div>

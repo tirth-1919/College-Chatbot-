@@ -20,6 +20,7 @@ from app.services.text_normalizer import text_normalizer
 from app.services.chunking_service import chunker_service
 from app.services.embedding_service import embedding_service
 from app.services.classifier_service import classifier_service
+from app.services.content_eligibility import is_synthetic_content
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +311,8 @@ class KnowledgeService:
                     "original_filename": doc.original_filename,
                     "document_title": doc.title or doc.original_filename,
                     "ocr_applied": page.ocr_applied,
+                    "is_synthetic": is_synthetic_content(doc.original_filename, doc.title),
+                    "retrieval_eligible": not is_synthetic_content(doc.original_filename, doc.title),
                 },
             )
 
