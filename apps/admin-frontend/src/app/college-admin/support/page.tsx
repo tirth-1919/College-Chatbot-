@@ -33,6 +33,7 @@ export default function CollegeSupportAndFeedbackPage() {
   const [feedbackReviewQueue, setFeedbackReviewQueue] = useState<CollegeFeedback[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [feedbackReviewStatusFilter, setFeedbackReviewStatusFilter] =
     useState<FeedbackReviewStatus>("OPEN");
   const [feedbackActionError, setFeedbackActionError] = useState("");
@@ -68,8 +69,16 @@ export default function CollegeSupportAndFeedbackPage() {
   };
 
   useEffect(() => {
-    fetchData();
-  }, [statusFilter, feedbackReviewStatusFilter]);
+    const requestedStatus = new URLSearchParams(window.location.search).get("status");
+    if (["ACTIVE", "OPEN", "IN_PROGRESS"].includes(requestedStatus || "")) {
+      setStatusFilter(requestedStatus!);
+    }
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (filtersReady) void fetchData();
+  }, [filtersReady, statusFilter, feedbackReviewStatusFilter]);
 
   const handleFeedbackStatusChange = async (
     feedback: CollegeFeedback,

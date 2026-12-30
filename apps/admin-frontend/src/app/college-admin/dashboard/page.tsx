@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { collegeAdminService } from "@/services/college-admin-service";
 import { CollegeAdminDashboard } from "@/types/college-admin";
@@ -30,31 +30,61 @@ export default function CollegeAdminDashboardPage() {
   const [isLoading, setIsLoading] = useState(!initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<"connecting" | "live" | "reconnecting" | "offline">("connecting");
+  const requestInFlight = useRef(false);
 
-  const fetchDashboard = async () => {
-    setLoadError(null);
+  const fetchDashboard = async (manual = false) => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    if (manual) setIsRefreshing(true);
     try {
       const res = await collegeAdminService.getDashboard();
       if (res.success && res.data) {
         setData(res.data);
+        setLoadError(null);
+        setLastUpdatedAt(new Date());
+        setConnectionStatus("live");
       } else {
         setLoadError(res.error || "Unable to load the college dashboard.");
+        setConnectionStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "reconnecting");
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Unable to load the college dashboard.");
+      setConnectionStatus(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "reconnecting");
     } finally {
+      requestInFlight.current = false;
       setIsLoading(false);
       setIsRefreshing(false);
     }
   };
 
   useEffect(() => {
-    fetchDashboard();
+    void fetchDashboard();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchDashboard();
+    }, 15_000);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void fetchDashboard();
+    };
+    const markOffline = () => setConnectionStatus("offline");
+    const reconnect = () => {
+      setConnectionStatus("reconnecting");
+      void fetchDashboard();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("offline", markOffline);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("offline", markOffline);
+    };
   }, []);
 
   const handleRefresh = () => {
-    setIsRefreshing(true);
-    fetchDashboard();
+    void fetchDashboard(true);
   };
 
   if (isLoading) {
@@ -82,6 +112,7 @@ export default function CollegeAdminDashboardPage() {
   const stalePagesCount = stats.stale_pages_count ?? 0;
   const staleKnowledgeCount = stats.stale_knowledge_chunks_count ?? 0;
   const lastWebsiteVerificationAt = stats.last_website_verification_at ?? null;
+  const ratingValue = stats.satisfaction_score;
 
   return (
     <div className="max-w-7xl mx-auto space-y-8">
@@ -137,6 +168,14 @@ export default function CollegeAdminDashboardPage() {
             <span>Upload PDF</span>
           </Link>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#71717A]" aria-live="polite">
+        <span className="inline-flex items-center gap-1.5">
+          <span className={`h-2 w-2 rounded-full ${connectionStatus === "live" ? "bg-emerald-500" : connectionStatus === "offline" ? "bg-red-500" : "bg-amber-400 animate-pulse"}`} />
+          {connectionStatus === "live" ? "Live · checking every 15 seconds" : connectionStatus === "offline" ? "Offline · reconnecting when online" : "Reconnecting to live dashboard"}
+        </span>
+        <span>Last updated: {lastUpdatedAt ? lastUpdatedAt.toLocaleTimeString() : "Waiting for first successful sync"}</span>
       </div>
 
       {/* Pending Knowledge Alert (if any pending) */}
@@ -227,7 +266,7 @@ export default function CollegeAdminDashboardPage() {
           trendUp={stalePagesCount === 0}
           icon={<AlertTriangle className="h-5 w-5" />}
           iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
-          href="/college-admin/crawler"
+          href="/college-admin/crawler?filter=stale"
         />
 
         <DashboardCard
@@ -238,7 +277,7 @@ export default function CollegeAdminDashboardPage() {
           trendUp={staleKnowledgeCount === 0}
           icon={<AlertTriangle className="h-5 w-5" />}
           iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
-          href="/college-admin/knowledge"
+          href="/college-admin/knowledge?status=STALE"
         />
 
         <DashboardCard
@@ -267,7 +306,7 @@ export default function CollegeAdminDashboardPage() {
           subtitle="Approved and ready for publication"
           icon={<CheckSquare className="h-5 w-5" />}
           iconColor="text-[#10B981] bg-[#10B981]/10"
-          href="/college-admin/knowledge"
+          href="/college-admin/knowledge?status=APPROVED"
         />
 
         <DashboardCard
@@ -276,7 +315,7 @@ export default function CollegeAdminDashboardPage() {
           subtitle="Published, live searchable facts"
           icon={<Database className="h-5 w-5" />}
           iconColor="text-[#8B5CF6] bg-[#8B5CF6]/10"
-          href="/college-admin/knowledge"
+          href="/college-admin/knowledge?status=PUBLISHED"
         />
 
         <DashboardCard
@@ -285,15 +324,13 @@ export default function CollegeAdminDashboardPage() {
           subtitle="Chunks needing processing review"
           icon={<AlertTriangle className="h-5 w-5" />}
           iconColor="text-[#EF4444] bg-[#EF4444]/10"
-          href="/college-admin/knowledge"
+          href="/college-admin/knowledge?status=FAILED"
         />
 
         <DashboardCard
           title="Student Questions"
           value={stats.total_queries}
-          subtitle="Inquiries answered"
-          trend="+22% this week"
-          trendUp={true}
+          subtitle="Persisted student questions · last 30 days"
           icon={<MessageSquare className="h-5 w-5" />}
           iconColor="text-[#EC4899] bg-[#EC4899]/10"
           href="/college-admin/analytics"
@@ -305,22 +342,20 @@ export default function CollegeAdminDashboardPage() {
           subtitle="Staff assistance needed"
           icon={<LifeBuoy className="h-5 w-5" />}
           iconColor="text-[#EF4444] bg-[#EF4444]/10"
-          href="/college-admin/support"
+          href="/college-admin/support?status=ACTIVE"
         />
 
         <DashboardCard
           title="Student Rating"
-          value={`${stats.satisfaction_score} / 5`}
-          subtitle="Satisfaction score"
-          trend="Positive"
-          trendUp={true}
+          value={ratingValue == null ? "No ratings" : `${ratingValue.toFixed(1)} / 5`}
+          subtitle={`${stats.rating_count} valid rating${stats.rating_count === 1 ? "" : "s"} · last 30 days`}
           icon={<Star className="h-5 w-5" />}
           iconColor="text-[#F59E0B] bg-[#F59E0B]/10"
           href="/college-admin/analytics"
         />
       </div>
       <p className="text-[11px] text-[#71717A]">
-        Last official website verification:{" "}
+        Dashboard counters refresh automatically. Last official website verification:{" "}
         {lastWebsiteVerificationAt
           ? new Date(lastWebsiteVerificationAt).toLocaleString()
           : "Never"}

@@ -6,9 +6,10 @@ human-in-the-loop review queue, structured facts, tickets, and analytics.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
-from sqlalchemy import select, update, delete, desc, func
+from sqlalchemy import Float, case, cast, func, select, update, delete, desc
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.college import College
@@ -19,6 +20,7 @@ from app.models.chat import ChatMessage, ChatSession
 from app.models.feedback_support import SupportTicket, Feedback
 from app.models.user import User
 from app.models.audit import AuditLog
+from app.services.content_eligibility import is_chunk_retrieval_eligible
 
 
 class CollegeAdminRepository:
@@ -119,32 +121,50 @@ class CollegeAdminRepository:
     # 2. Dashboard Aggregations
     # ==========================================================================
     async def get_dashboard_stats(self, college_id: uuid.UUID) -> Dict[str, Any]:
-        """Aggregates college-scoped dashboard metrics in a single optimized query."""
+        """Aggregate the twelve dashboard metrics from persisted tenant data."""
+        dashboard_cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+        valid_feedback_ratings = (-1, 1, 2, 3, 4, 5)
+        normalized_rating = case(
+            (Feedback.rating == -1, 1.0),
+            (Feedback.rating == 1, 5.0),
+            (Feedback.rating.between(2, 5), cast(Feedback.rating, Float)),
+            else_=None,
+        )
         stmt = select(
             select(func.count(WebsiteSource.id)).where(WebsiteSource.college_id == college_id).scalar_subquery().label("total_website_sources"),
-            select(func.count(WebsitePage.id)).where(WebsitePage.college_id == college_id).scalar_subquery().label("total_crawled_pages"),
+            select(func.count(WebsitePage.id)).where(
+                WebsitePage.college_id == college_id,
+                WebsitePage.content_length > 0,
+                func.length(func.trim(WebsitePage.cleaned_text)) > 0,
+            ).scalar_subquery().label("total_crawled_pages"),
             select(func.count(WebsitePage.id)).where(
                 WebsitePage.college_id == college_id,
                 WebsitePage.is_stale.is_(True),
+                WebsitePage.content_length > 0,
+                func.length(func.trim(WebsitePage.cleaned_text)) > 0,
             ).scalar_subquery().label("stale_pages_count"),
             select(func.max(WebsiteSource.last_crawled_at)).where(
                 WebsiteSource.college_id == college_id,
             ).scalar_subquery().label("last_website_verification_at"),
-            select(func.count(Document.id)).where(Document.college_id == college_id).scalar_subquery().label("total_documents"),
+            select(func.count(Document.id)).where(
+                Document.college_id == college_id,
+                Document.processing_status != "DELETED",
+            ).scalar_subquery().label("total_documents"),
             select(func.count(KnowledgeChunk.id)).where(
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status == "PENDING_REVIEW",
             ).scalar_subquery().label("pending_reviews"),
-            select(func.count(KnowledgeChunk.id)).where(
-                KnowledgeChunk.college_id == college_id,
-                KnowledgeChunk.status == "PUBLISHED",
-            ).scalar_subquery().label("published_chunks"),
             select(func.count(ChatMessage.id)).join(ChatSession, ChatMessage.session_id == ChatSession.id).where(
                 ChatSession.college_id == college_id,
-                ChatMessage.sender_role == "USER",
+                func.lower(ChatMessage.sender_role) == "user",
+                ChatMessage.created_at >= dashboard_cutoff,
             ).scalar_subquery().label("total_queries"),
             select(func.count(CrawlJob.id)).where(CrawlJob.college_id == college_id).scalar_subquery().label("recent_crawls_count"),
-            select(func.coalesce(func.avg(Feedback.rating), 4.8)).where(Feedback.college_id == college_id).scalar_subquery().label("avg_rating"),
+            select(func.avg(normalized_rating)).where(
+                Feedback.college_id == college_id,
+                Feedback.rating.in_(valid_feedback_ratings),
+                Feedback.created_at >= dashboard_cutoff,
+            ).scalar_subquery().label("avg_rating"),
             select(func.count(SupportTicket.id)).where(
                 SupportTicket.college_id == college_id,
                 SupportTicket.status.in_(["OPEN", "IN_PROGRESS"]),
@@ -160,7 +180,13 @@ class CollegeAdminRepository:
             select(func.count(KnowledgeChunk.id)).where(
                 KnowledgeChunk.college_id == college_id,
                 KnowledgeChunk.status == "APPROVED",
+                KnowledgeChunk.is_active.is_(True),
             ).scalar_subquery().label("approved_chunks"),
+            select(func.count(Feedback.id)).where(
+                Feedback.college_id == college_id,
+                Feedback.rating.in_(valid_feedback_ratings),
+                Feedback.created_at >= dashboard_cutoff,
+            ).scalar_subquery().label("rating_count"),
         )
         res = await self.session.execute(stmt)
         row = res.fetchone()
@@ -171,14 +197,38 @@ class CollegeAdminRepository:
         last_website_verification_at = row[3] if row else None
         total_documents = (row[4] if row else 0) or 0
         pending_reviews = (row[5] if row else 0) or 0
-        published_chunks = (row[6] if row else 0) or 0
-        total_queries = (row[7] if row else 0) or 0
-        recent_crawls_count = (row[8] if row else 0) or 0
-        avg_rating = round(float((row[9] if row else 4.8) or 4.8), 1)
-        open_tickets_count = (row[10] if row else 0) or 0
-        stale_knowledge_chunks_count = (row[11] if row else 0) or 0
-        failed_chunks = (row[12] if row else 0) or 0
-        approved_chunks = (row[13] if row else 0) or 0
+        published_candidates = await self.session.execute(
+            select(
+                KnowledgeChunk.chunk_text,
+                KnowledgeChunk.heading,
+                KnowledgeChunk.chunk_metadata,
+            ).where(
+                KnowledgeChunk.college_id == college_id,
+                KnowledgeChunk.status == "PUBLISHED",
+                KnowledgeChunk.is_active.is_(True),
+                KnowledgeChunk.embedding.is_not(None),
+            )
+        )
+        published_chunks = sum(
+            1
+            for candidate in published_candidates.all()
+            if is_chunk_retrieval_eligible(
+                SimpleNamespace(
+                    chunk_text=candidate[0],
+                    heading=candidate[1],
+                    chunk_metadata=candidate[2] or {},
+                )
+            )
+        )
+        total_queries = (row[6] if row else 0) or 0
+        recent_crawls_count = (row[7] if row else 0) or 0
+        raw_avg_rating = row[8] if row else None
+        avg_rating = round(float(raw_avg_rating), 1) if raw_avg_rating is not None else None
+        open_tickets_count = (row[9] if row else 0) or 0
+        stale_knowledge_chunks_count = (row[10] if row else 0) or 0
+        failed_chunks = (row[11] if row else 0) or 0
+        approved_chunks = (row[12] if row else 0) or 0
+        rating_count = (row[13] if row else 0) or 0
 
         return {
             "total_website_sources": total_website_sources,
@@ -192,6 +242,7 @@ class CollegeAdminRepository:
             "recent_crawls_count": recent_crawls_count,
             "recent_documents_count": total_documents,
             "satisfaction_score": avg_rating,
+            "rating_count": rating_count,
             "open_tickets_count": open_tickets_count,
             "stale_knowledge_chunks_count": stale_knowledge_chunks_count,
             "failed_chunks": failed_chunks,
@@ -315,12 +366,23 @@ class CollegeAdminRepository:
         return list(res.scalars().all())
 
     async def list_website_pages(
-        self, college_id: uuid.UUID, source_id: Optional[uuid.UUID] = None, limit: int = 50
+        self,
+        college_id: uuid.UUID,
+        source_id: Optional[uuid.UUID] = None,
+        limit: int = 50,
+        stale_only: bool = False,
     ) -> List[WebsitePage]:
         """Lists pages discovered and parsed by the crawler."""
-        query = select(WebsitePage).where(WebsitePage.college_id == college_id).order_by(desc(WebsitePage.fetched_at)).limit(limit)
+        query = select(WebsitePage).where(WebsitePage.college_id == college_id)
         if source_id:
             query = query.where(WebsitePage.source_id == source_id)
+        if stale_only:
+            query = query.where(
+                WebsitePage.is_stale.is_(True),
+                WebsitePage.content_length > 0,
+                func.length(func.trim(WebsitePage.cleaned_text)) > 0,
+            )
+        query = query.order_by(desc(WebsitePage.fetched_at)).limit(limit)
         res = await self.session.execute(query)
         return list(res.scalars().all())
 
@@ -762,7 +824,9 @@ class CollegeAdminRepository:
             .where(SupportTicket.college_id == college_id)
             .order_by(desc(SupportTicket.created_at))
         )
-        if status:
+        if status == "ACTIVE":
+            query = query.where(SupportTicket.status.in_(["OPEN", "IN_PROGRESS"]))
+        elif status:
             query = query.where(SupportTicket.status == status)
         res = await self.session.execute(query)
         return list(res.scalars().all())

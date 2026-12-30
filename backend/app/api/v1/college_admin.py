@@ -1051,13 +1051,19 @@ async def get_crawl_events(
 )
 async def list_crawled_pages(
     source_id: Optional[uuid.UUID] = Query(None),
-    limit: int = 50,
+    limit: int = Query(100, ge=1, le=500),
+    stale_only: bool = Query(False),
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Lists parsed website pages with content hash and extracted text."""
     college = ctx.college
     repo = CollegeAdminRepository(ctx.session)
-    pages = await repo.list_website_pages(college.id, source_id=source_id, limit=limit)
+    pages = await repo.list_website_pages(
+        college.id,
+        source_id=source_id,
+        limit=limit,
+        stale_only=stale_only,
+    )
     return APIResponse(
         success=True,
         message=f"Retrieved {len(pages)} crawled pages",

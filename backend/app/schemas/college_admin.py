@@ -671,7 +671,8 @@ class CollegeDashboardStats(BaseModel):
     total_queries: int
     recent_crawls_count: int
     recent_documents_count: int
-    satisfaction_score: float
+    satisfaction_score: Optional[float] = None
+    rating_count: int = 0
     open_tickets_count: int
     stale_knowledge_chunks_count: int = 0
 

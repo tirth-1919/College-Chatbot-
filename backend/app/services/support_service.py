@@ -103,7 +103,11 @@ class SupportService:
                 query = query.where(SupportTicket.college_id == college_id)
 
         if status_filter and status_filter.upper() != "ALL":
-            query = query.where(SupportTicket.status == status_filter.upper())
+            normalized_status = status_filter.upper()
+            if normalized_status == "ACTIVE":
+                query = query.where(SupportTicket.status.in_(["OPEN", "IN_PROGRESS"]))
+            else:
+                query = query.where(SupportTicket.status == normalized_status)
         if category_filter and category_filter.upper() != "ALL":
             query = query.where(SupportTicket.category == category_filter.upper())
 

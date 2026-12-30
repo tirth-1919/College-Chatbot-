@@ -106,7 +106,8 @@ export interface CollegeDashboardStats {
   total_queries: number;
   recent_crawls_count: number;
   recent_documents_count: number;
-  satisfaction_score: number;
+  satisfaction_score: number | null;
+  rating_count: number;
   open_tickets_count: number;
   stale_knowledge_chunks_count: number;
 }
@@ -161,6 +162,7 @@ export interface WebsitePage {
   cleaned_text: string;
   content_length?: number;
   http_status: number;
+  is_stale?: boolean;
   fetched_at: string;
 }
 

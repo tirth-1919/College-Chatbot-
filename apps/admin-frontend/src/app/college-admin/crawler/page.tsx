@@ -35,6 +35,7 @@ export default function CrawlerManagementPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [selectedPage, setSelectedPage] = useState<WebsitePage | null>(null);
+  const [onlyStalePages, setOnlyStalePages] = useState(false);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const hasLiveJobs = jobs.some((job) => job.status === "PENDING" || job.status === "RUNNING");
 
@@ -77,13 +78,13 @@ export default function CrawlerManagementPage() {
     return extraMinutes ? `~${hours}h ${extraMinutes}m remaining` : `~${hours}h remaining`;
   };
 
-  const fetchData = async () => {
+  const fetchData = async (staleOnly = onlyStalePages) => {
     setIsLoading(true);
     try {
       const [sourcesRes, jobsRes, pagesRes] = await Promise.all([
         collegeAdminService.getWebsites(),
         collegeAdminService.getCrawlJobs(),
-        collegeAdminService.getCrawledPages(),
+        collegeAdminService.getCrawledPages(undefined, staleOnly),
       ]);
       const failures = [sourcesRes, jobsRes, pagesRes]
         .filter((result) => !result.success)
@@ -130,7 +131,9 @@ export default function CrawlerManagementPage() {
   };
 
   useEffect(() => {
-    fetchData();
+    const staleOnly = new URLSearchParams(window.location.search).get("filter") === "stale";
+    setOnlyStalePages(staleOnly);
+    void fetchData(staleOnly);
   }, []);
 
   // Keep the full job list and selected job telemetry fresh while any crawl is queued or running.
@@ -141,7 +144,7 @@ export default function CrawlerManagementPage() {
       try {
         const [jobsRes, pagesRes] = await Promise.all([
           collegeAdminService.getCrawlJobs(),
-          collegeAdminService.getCrawledPages(),
+          collegeAdminService.getCrawledPages(undefined, onlyStalePages),
         ]);
         const failures = [jobsRes, pagesRes]
           .filter((result) => !result.success)
@@ -164,7 +167,7 @@ export default function CrawlerManagementPage() {
     }, 3000);
 
     return () => clearInterval(timer);
-  }, [hasLiveJobs, activeJob?.id]);
+  }, [hasLiveJobs, activeJob?.id, onlyStalePages]);
 
   const handleStartCrawl = async () => {
     if (!selectedSourceId) return;
@@ -216,7 +219,7 @@ export default function CrawlerManagementPage() {
         )}
 
         <button
-          onClick={fetchData}
+          onClick={() => void fetchData()}
           className="self-start sm:self-auto p-2 rounded-lg border border-[#2A2A30] bg-[#111114] text-[#A1A1AA] hover:text-[#F5F5F5] transition"
           title="Refresh crawler state"
         >
@@ -474,12 +477,26 @@ export default function CrawlerManagementPage() {
               <FileCode className="h-4 w-4 text-[#3B82F6]" />
               <h3 className="text-sm font-semibold text-[#F5F5F5]">Extracted Web Pages</h3>
             </div>
-            <span className="text-[10px] text-[#71717A] font-mono">{pages.length} Pages Parsed</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !onlyStalePages;
+                  setOnlyStalePages(next);
+                  void fetchData(next);
+                }}
+                aria-pressed={onlyStalePages}
+                className={`rounded border px-2 py-1 text-[10px] ${onlyStalePages ? "border-amber-500/40 text-amber-300" : "border-[#34343B] text-[#A1A1AA]"}`}
+              >
+                {onlyStalePages ? "Showing stale" : "Show stale only"}
+              </button>
+              <span className="text-[10px] text-[#71717A] font-mono">{(onlyStalePages ? pages.filter((page) => page.is_stale) : pages).length} Pages Parsed</span>
+            </div>
           </div>
 
           <div className="h-80 overflow-y-auto divide-y divide-[#1F1F23] pr-2">
-            {pages.length > 0 ? (
-              pages.map((p) => (
+            {(onlyStalePages ? pages.filter((page) => page.is_stale) : pages).length > 0 ? (
+              (onlyStalePages ? pages.filter((page) => page.is_stale) : pages).map((p) => (
                 <div
                   key={p.id}
                   onClick={() => setSelectedPage(p)}
@@ -504,7 +521,7 @@ export default function CrawlerManagementPage() {
               ))
             ) : (
               <div className="py-12 text-center text-[#71717A] text-xs">
-                No web pages parsed yet.
+                {onlyStalePages ? "No stale web pages." : "No web pages parsed yet."}
               </div>
             )}
           </div>

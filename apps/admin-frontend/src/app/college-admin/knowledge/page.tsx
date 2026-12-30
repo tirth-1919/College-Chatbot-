@@ -47,6 +47,7 @@ export default function KnowledgeBaseExplorerPage() {
   const [hasMore, setHasMore] = useState(false);
   const [sourceTypeFilter, setSourceTypeFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
@@ -80,8 +81,16 @@ export default function KnowledgeBaseExplorerPage() {
   };
 
   useEffect(() => {
-    fetchKnowledge();
-  }, [sourceTypeFilter, statusFilter, categoryFilter]);
+    const requestedStatus = new URLSearchParams(window.location.search).get("status");
+    if (["STALE", "APPROVED", "PUBLISHED", "FAILED"].includes(requestedStatus || "")) {
+      setStatusFilter(requestedStatus!);
+    }
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (filtersReady) void fetchKnowledge();
+  }, [filtersReady, sourceTypeFilter, statusFilter, categoryFilter]);
 
   const handlePublish = async (chunkId: string) => {
     try {

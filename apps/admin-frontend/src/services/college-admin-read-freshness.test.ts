@@ -29,7 +29,7 @@ describe("college admin knowledge reads", () => {
       ["/college-admin/dashboard", { forceFresh: true }],
       ["/college-admin/websites", { forceFresh: true }],
       ["/college-admin/crawler/jobs", { forceFresh: true }],
-      ["/college-admin/crawler/pages", { forceFresh: true }],
+      ["/college-admin/crawler/pages?limit=500", { forceFresh: true }],
       ["/college-admin/documents", { forceFresh: true }],
       ["/college-admin/knowledge", { forceFresh: true }],
     ]);

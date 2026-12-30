@@ -215,6 +215,22 @@ describe("collegeAdminService.uploadDocumentBinary", () => {
   });
 });
 
+describe("collegeAdminService.getSupportTickets", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("sends the backend's supported status_filter parameter", async () => {
+    mockFetch.mockResolvedValueOnce(
+      makeFetchResponse({ success: true, message: "Loaded", data: [] }),
+    );
+
+    await collegeAdminService.getSupportTickets("ACTIVE");
+
+    expect(String(mockFetch.mock.calls[0][0])).toContain("/support/tickets?status_filter=ACTIVE");
+  });
+});
+
 describe("collegeAdminService onboarding persistence", () => {
   beforeEach(() => { vi.clearAllMocks(); });
 

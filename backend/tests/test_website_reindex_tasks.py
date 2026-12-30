@@ -185,7 +185,6 @@ async def test_dashboard_stats_include_stale_pages_and_latest_verification():
         verified_at,
         4,
         5,
-        6,
         7,
         8,
         4.5,
@@ -193,24 +192,59 @@ async def test_dashboard_stats_include_stale_pages_and_latest_verification():
         3,
         2,
         4,
+        2,
     )
-    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    published_candidates = SimpleNamespace(
+        all=lambda: [
+            ("Verified subject content", "Subjects", {"retrieval_eligible": True}),
+            ("Synthetic E2E fixture", "Audit test", {"original_filename": "synthetic_e2e.pdf"}),
+        ]
+    )
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[result, published_candidates]))
 
     stats = await CollegeAdminRepository(session).get_dashboard_stats(uuid4())
 
     assert stats["stale_pages_count"] == 3
     assert stats["stale_knowledge_chunks_count"] == 3
-    assert stats["published_chunks"] == 6
+    assert stats["published_chunks"] == 1
     assert stats["failed_chunks"] == 2
     assert stats["approved_chunks"] == 4
     assert stats["last_website_verification_at"] == verified_at
-    statement = session.execute.await_args.args[0]
+    statement = session.execute.await_args_list[0].args[0]
     query = str(statement)
     assert "website_pages.is_stale IS true" in query
     assert "max(website_sources.last_crawled_at)" in query
     assert "knowledge_chunks.status =" in query
     assert "STALE" in statement.compile().params.values()
-    assert "PUBLISHED" in statement.compile().params.values()
     assert "FAILED" in statement.compile().params.values()
     assert "APPROVED" in statement.compile().params.values()
+    assert "lower(chat_messages.sender_role)" in query
+    assert "length(trim(website_pages.cleaned_text))" in query
+    published_query = str(session.execute.await_args_list[1].args[0])
+    assert "PUBLISHED" in session.execute.await_args_list[1].args[0].compile().params.values()
+    assert "knowledge_chunks.embedding IS NOT NULL" in published_query
+    assert "knowledge_chunks.is_active IS true" in published_query
+    assert stats["satisfaction_score"] == 4.5
+    assert stats["rating_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_stale_website_page_filter_is_tenant_scoped_and_excludes_empty_pages():
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    college_id = uuid4()
+
+    pages = await CollegeAdminRepository(session).list_website_pages(
+        college_id,
+        limit=500,
+        stale_only=True,
+    )
+
+    assert pages == []
+    query = str(session.execute.await_args.args[0])
+    assert "website_pages.college_id =" in query
+    assert "website_pages.is_stale IS true" in query
+    assert "website_pages.content_length >" in query
+    assert "length(trim(website_pages.cleaned_text)) >" in query
 

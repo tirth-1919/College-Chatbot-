@@ -176,8 +176,11 @@ export const collegeAdminService = {
     });
   },
 
-  async getCrawledPages(sourceId?: string) {
-    const qs = sourceId ? `?source_id=${sourceId}` : "";
+  async getCrawledPages(sourceId?: string, staleOnly = false) {
+    const params = new URLSearchParams({ limit: "500" });
+    if (sourceId) params.set("source_id", sourceId);
+    if (staleOnly) params.set("stale_only", "true");
+    const qs = `?${params.toString()}`;
     return adminApiRequest<WebsitePage[]>(`/college-admin/crawler/pages${qs}`, {
       forceFresh: true,
     });
@@ -505,7 +508,7 @@ export const collegeAdminService = {
   // 9. Support & Feedback
   async getSupportTickets(statusFilter?: string, category?: string, priority?: string) {
     const params = new URLSearchParams();
-    if (statusFilter && statusFilter !== "ALL") params.append("status", statusFilter);
+    if (statusFilter && statusFilter !== "ALL") params.append("status_filter", statusFilter);
     if (category && category !== "ALL") params.append("category", category);
     if (priority && priority !== "ALL") params.append("priority", priority);
     const qs = params.toString() ? `?${params.toString()}` : "";
