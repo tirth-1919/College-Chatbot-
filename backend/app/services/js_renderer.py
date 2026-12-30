@@ -45,10 +45,30 @@ async def render_page_with_browser(url: str, timeout_ms: int = 15000) -> str:
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-default-apps",
+                "--no-first-run",
+                "--mute-audio",
+                "--renderer-process-limit=1",
+                "--js-flags=--max-old-space-size=128",
+            ],
         )
         try:
             page = await browser.new_page()
+
+            async def _abort_heavy_assets(route):
+                if route.request.resource_type in {"image", "media", "font", "stylesheet"}:
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            await page.route("**/*", _abort_heavy_assets)
             await page.goto(url, wait_until="networkidle", timeout=timeout_ms)
 
             # Validate that the final URL hasn't escaped to a different domain
