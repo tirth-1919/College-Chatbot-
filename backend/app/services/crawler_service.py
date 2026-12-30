@@ -397,15 +397,17 @@ class WebsiteCrawlerService:
                             "is_changed": is_new_or_changed,
                         }
                     )
-                    await self._update_job_progress(session, job_id, len(discovered_urls), pages_crawled, pages_failed, lease_token)
+                    # Internal Link Discovery if depth permits (before persisting
+                    # progress so pages_discovered reflects newly queued links
+                    # instead of falsely showing 1/1 = 95% while crawling continues).
+                    if depth < max_depth:
+                        for link in parsed_content.discovered_links:
+                            if link not in discovered_urls and len(discovered_urls) < max_pages * 3:
+                                if is_url_in_college_domain(link, official_domain, allowed_subdomains):
+                                    discovered_urls.add(link)
+                                    queue.append((link, depth + 1))
 
-                # Internal Link Discovery if depth permits
-                if depth < max_depth:
-                    for link in parsed_content.discovered_links:
-                        if link not in discovered_urls and len(discovered_urls) < max_pages * 3:
-                            if is_url_in_college_domain(link, official_domain, allowed_subdomains):
-                                discovered_urls.add(link)
-                                queue.append((link, depth + 1))
+                    await self._update_job_progress(session, job_id, len(discovered_urls), pages_crawled, pages_failed, lease_token)
 
         # 5. Finalize Job Execution
         fully_observed = (
