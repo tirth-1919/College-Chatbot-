@@ -107,7 +107,7 @@ export default function CollegeOnboardingWizardPage() {
     loadProgress();
   }, []);
 
-  const saveProgressStep = async (nextStepNum: number, extraData: Record<string, any> = {}) => {
+  const saveProgressStep = async (nextStepNum: number, extraData: Record<string, unknown> = {}) => {
     setSaving(true);
     setOperationError(null);
     try {

@@ -43,9 +43,9 @@ export function SwitchCollegeModal({
       setIsConfirming(false);
       setSelectedCollege(null);
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsSwitching(false);
-      setError(err?.message || "Failed to switch college. Please try again.");
+      setError(err instanceof Error ? err.message : "Failed to switch college. Please try again.");
     }
   };
 

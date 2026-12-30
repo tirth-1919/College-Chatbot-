@@ -286,7 +286,7 @@ export default function CollegeAnalyticsPage() {
 
           <div className="divide-y divide-[#1F1F23]">
             {popularQuestions.length > 0 ? popularQuestions.map((q, idx) => {
-              const queryText = (q as any).query || (q as any).question || "";
+              const queryText = q.query || ("question" in q ? q.question : "") || "";
               return (
                 <div key={idx} className="py-3 flex items-center justify-between text-xs gap-3">
                   <span className="text-[#D4D4D8] font-medium leading-relaxed">
@@ -316,8 +316,8 @@ export default function CollegeAnalyticsPage() {
 
           <div className="space-y-3">
             {unansweredQuestions.length > 0 ? unansweredQuestions.map((uq, idx) => {
-              const questionText = typeof uq === "string" ? uq : (uq as any).query || (uq as any).question || "";
-              const occurrenceCount = typeof uq === "object" ? (uq as any).count || (uq as any).occurrence_count : 0;
+              const questionText = typeof uq === "string" ? uq : uq.query || uq.question || "";
+              const occurrenceCount = typeof uq === "string" ? 0 : uq.count || uq.occurrence_count || 0;
               const count = occurrenceCount ? `(${occurrenceCount} asks)` : "";
               return (
                 <div

@@ -43,14 +43,6 @@ async renewal loop. AIT/RCTI separation continues to rely on
 `DATABASE_APP_ROLE_URL`, signed HMAC tenant context, and PostgreSQL RLS. No
 service-role bypass is used for worker job processing or outbox access.
 
-Document indexing checks and renews the current document lease in the same
-transaction immediately before committing extracted facts and knowledge
-chunks. A stale or replaced attempt therefore rolls back its staged indexing
-writes. Outbox task retries move the execution row back to `PUBLISHED` under
-the current execution token before Celery acknowledges the retry exception;
-terminal failures are recorded as `FAILED`, and interrupted workers are
-recovered after execution-lease expiry.
-
 The worker UUID is not a database role or a human account. Ordinary HTTP users
 cannot create the signed HMAC context. The database capability is limited to
 outbox operations and the reconciliation tenant registry rather than platform
@@ -65,15 +57,6 @@ PDF failures remain claimable through Celery retry attempts; `FAILED` is written
 only on terminal failure. `attempt_count` counts successfully claimed task
 attempts. Manual reprocessing creates a new dispatch record.
 
-Durable crawl and knowledge-index tasks use late acknowledgement and reject
-worker-loss messages. A worker-loss redelivery that arrives while the original
-60-second PostgreSQL execution lease is still live is treated as a duplicate
-and acknowledged without running business logic. If the worker actually died,
-the outbox reconciler republishes the task after that execution lease expires;
-immediate business-task redelivery is therefore not guaranteed. The current
-execution token fences stale completion, and the recovery test exercises this
-lease-expiry path without claiming a live-broker worker-kill test.
-
 ## Feature flags
 
 | Variable | Meaning |
@@ -84,7 +67,6 @@ lease-expiry path without claiming a live-broker worker-kill test.
 | `WORKER_WAKE_URL` / `WORKER_WAKE_SECRET` | Optional API-to-worker wake control plane. The secret is sent only as `X-Worker-Wakeup-Secret`; `/wake` accepts no task payload. |
 | `WORKER_HTTP_PORT` | Local fallback only. Render's injected `PORT` takes precedence over this setting. Do not set a conflicting Render port. |
 | `WORKER_SHUTDOWN_TIMEOUT_SECONDS` | Warm Celery child shutdown grace before the parent escalates to kill. |
-| `WORKER_STARTUP_GRACE_SECONDS` | Maximum time for the newly spawned Celery child to publish its PID-qualified heartbeat before it is unhealthy. Defaults to 45 seconds; accepted range is 5–300 seconds. |
 
 Keep `DATABASE_APP_ROLE_URL`, `RLS_CONTEXT_SECRET`, `CELERY_BROKER_URL`, and
 `CELERY_RESULT_BACKEND` consistent across API and worker. The application role
@@ -109,7 +91,10 @@ heartbeat do not prove that the worker is consuming the queue to which a
 producer published. The embedded Beat scheduler uses the explicit
 `/app/celerybeat/celerybeat-schedule` path; the Docker image creates that
 directory owned by `appuser`, instead of relying on the default schedule file
-in the application working directory.
+in the application working directory. It uses Celery's `prefork` pool with a
+single child because the `solo` pool does not enforce Celery soft or hard task
+time limits. This keeps concurrency bounded while allowing the configured
+limits to terminate and recover an overlong task through its durable lease.
 
 Configure the API service with `CELERY_WORKERS_ENABLED=false`,
 `CELERY_PUBLISHING_ENABLED=true`, `SEPARATE_WORKER_ENABLED=true`, the shared
@@ -121,19 +106,18 @@ database-app-role/RLS/Redis settings and wake secret. Do not set
 
 The API readiness endpoint reports separate-worker status but does not require
 the worker heartbeat for API readiness. API readiness therefore is not proof
-that the sleeping separate worker is healthy. The worker `/health` response reports `DISABLED`, `SLEEPING`, `STARTING`,
-`CONNECTED`, `PROCESSING`, or `UNHEALTHY`, along with child-process and
-non-secret heartbeat metadata. Startup is bounded by
-`WORKER_STARTUP_GRACE_SECONDS`; a missing, expired, or non-matching child PID
-heartbeat after that grace returns HTTP 503. With Redis reachable, the
-supervisor terminates and restarts a still-running child with stale heartbeat
-evidence. Redis unavailability also returns HTTP 503 but does not cause a
-restart loop. An intentionally stopped child remains `SLEEPING`. `PROCESSING`
-comes from expiring task execution evidence, not a constant.
+that the sleeping separate worker is healthy. The worker `/health` response
+reports `DISABLED`, `SLEEPING`, `STARTING`, `CONNECTED`, `PROCESSING`, or
+`UNHEALTHY`, along with child-process and non-secret heartbeat metadata.
+`PROCESSING` comes from expiring task execution evidence, not a constant.
 
-All four Render services target `main` and specify
-`autoDeployTrigger: "off"` in the local Blueprint. This disables Blueprint
-automatic deployment; actual dashboard state was not inspected or changed.
+All four Render services target `main` and currently specify
+`autoDeployTrigger: checksPass`. A future push that satisfies Render's deploy
+checks can automatically deploy the API, both static frontends, and worker;
+blueprint synchronization may also reconcile service configuration. Review
+Render's connected-repository settings and intended deployment gate before
+any future push. This Phase 20.2 work does not change Render configuration or
+deploy.
 
 ## Free-tier limitations and excluded work
 

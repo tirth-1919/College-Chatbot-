@@ -32,12 +32,16 @@ describe("chatService", () => {
     ], "what is the fee!" )).toBe(true);
   });
 
-  it("requires a visitor token or authenticated session before loading history", async () => {
+  it("allows the server to validate authenticated-cookie history access", async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce({ success: true, data: session });
+
     await expect(chatService.getSessionHistory(sessionId, collegeId)).resolves.toMatchObject({
-      success: false,
-      status: 404,
+      success: true,
+      data: session,
     });
-    expect(apiRequest).not.toHaveBeenCalled();
+    expect(apiRequest).toHaveBeenCalledWith(`/chat/sessions/${sessionId}`, {
+      headers: { "X-College-ID": collegeId },
+    });
   });
 
   it("loads history with the stored visitor capability and caches the response", async () => {
@@ -60,5 +64,28 @@ describe("chatService", () => {
 
     expect(response).toMatchObject({ success: false, status: 502, requestId: "req-1" });
     expect(response.error).toMatch(/invalid chat session/i);
+  });
+
+  it("accepts a server-authenticated session when localStorage auth state is absent", async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...session,
+        user_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        visitor_token: null,
+      },
+    });
+
+    const response = await chatService.createSession(collegeId);
+
+    expect(response).toMatchObject({
+      success: true,
+      data: {
+        id: sessionId,
+        college_id: collegeId,
+        user_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      },
+    });
+    expect(localStorage.getItem("auth_session_active")).toBeNull();
   });
 });

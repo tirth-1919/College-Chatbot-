@@ -93,7 +93,7 @@ export interface CollegeRegistration {
   accreditation_details?: string | null;
   website_url?: string | null;
   logo_url?: string | null;
-  supporting_documents?: Array<any>;
+  supporting_documents?: Array<{ title?: string; file_url?: string; document_type?: string; file_size_bytes?: number }>;
   status: string;
   tracking_code?: string;
   initial_admin_name?: string | null;
@@ -222,7 +222,7 @@ export interface AuditLogItem {
   action_type: string;
   target_entity: string;
   target_id: string;
-  payload_diff?: Record<string, any> | null;
+  payload_diff?: Record<string, unknown> | null;
   ip_address?: string | null;
   created_at: string;
 }
@@ -242,14 +242,23 @@ export interface SupportTicket {
 
 export interface PlatformHealth {
   status: "HEALTHY" | "DEGRADED" | "CRITICAL" | "NOT VERIFIED";
-  database: Record<string, any>;
-  redis_broker: Record<string, any>;
-  supabase_storage: Record<string, any>;
-  celery_workers: Record<string, any>;
-  smtp: Record<string, any>;
-  ocr: Record<string, any>;
-  gemini: Record<string, any>;
+  database: HealthSubsystem & {
+    engine?: string; pgvector?: string; pgvector_version?: string | null;
+    vector_count?: number | null; vector_storage_mb?: number | null;
+    vector_index_storage_mb?: number | null; rls_enabled_tables?: number | null;
+    public_table_count?: number | null; rls_forced_tables?: number | null; latency_ms?: number | null;
+  };
+  redis_broker: HealthSubsystem;
+  supabase_storage: HealthSubsystem & { bucket?: string; object_count?: number | null; storage_used_mb?: number | null };
+  celery_workers: HealthSubsystem & { workers_online?: number; active_tasks?: number; beat_status?: string };
+  smtp: HealthSubsystem;
+  ocr: HealthSubsystem & { executable_found?: boolean };
+  gemini: HealthSubsystem & { observed_status?: string };
   timestamp: string;
+}
+
+export interface HealthSubsystem {
+  status: "HEALTHY" | "DEGRADED" | "CRITICAL" | "NOT VERIFIED" | "DISABLED" | "CONNECTED" | "DISCONNECTED";
 }
 
 export interface SystemSettings {

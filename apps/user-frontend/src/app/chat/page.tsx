@@ -870,9 +870,9 @@ export default function ChatPage() {
           } else {
             setChatError(withRequestId(res.error || "Unable to get an answer.", res.requestId));
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           setIsLoading(false);
-          setChatError(err?.message || "Failed to communicate with college knowledge base.");
+          setChatError(err instanceof Error ? err.message : "Failed to communicate with college knowledge base.");
         }
         return;
       }
@@ -1116,9 +1116,9 @@ export default function ChatPage() {
       } else {
         setChatError(withRequestId(res.error || "Unable to answer question for the new college.", res.requestId));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsLoading(false);
-      setChatError(err?.message || "Failed to retrieve information from the new college.");
+      setChatError(err instanceof Error ? err.message : "Failed to retrieve information from the new college.");
     }
   };
 
@@ -1231,8 +1231,8 @@ export default function ChatPage() {
       setMessages([]);
       persistActiveSession(currentCollegeId, newSession.id);
       persistSessions(currentCollegeId, updated);
-    } catch (err: any) {
-      setChatError(err?.message || "Failed to create new conversation.");
+    } catch (err: unknown) {
+      setChatError(err instanceof Error ? err.message : "Failed to create new conversation.");
     } finally {
       isCreatingSessionRef.current = false;
       setIsCreatingSession(false);

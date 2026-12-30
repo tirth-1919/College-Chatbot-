@@ -137,8 +137,8 @@ export default function CollegeAdminsPage() {
       } else {
         setFormError(res.error || "Failed to assign college admin.");
       }
-    } catch (err: any) {
-      setFormError(err.message || "An unexpected error occurred.");
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }
@@ -185,8 +185,8 @@ export default function CollegeAdminsPage() {
         setInviteCollegeId("");
         setInviteSuccess(null);
       }, 1500);
-    } catch (err: any) {
-      setFormError(err.message || "Failed to dispatch invitation.");
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Failed to dispatch invitation.");
     } finally {
       setIsSubmitting(false);
     }
@@ -224,13 +224,14 @@ export default function CollegeAdminsPage() {
         setDataError(result.error || "Unable to resend invitation.");
         return;
       }
+      const updatedInvitation = result.data;
       setInvitations((previous) =>
         previous.map((item) =>
           item.id === invId
             ? {
                 ...item,
-                ...result.data,
-                college_name: result.data.college_name || item.college_name,
+                ...updatedInvitation,
+                college_name: updatedInvitation.college_name || item.college_name,
               }
             : item
         )

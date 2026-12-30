@@ -170,10 +170,10 @@ export async function apiRequest<T>(
       };
     }
     return data;
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err.message || "Network error. Failed to reach backend API.",
+      error: err instanceof Error ? err.message : "Network error. Failed to reach backend API.",
       requestId,
     };
   }

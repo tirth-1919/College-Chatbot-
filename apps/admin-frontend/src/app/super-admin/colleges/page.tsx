@@ -85,8 +85,8 @@ export default function CollegesManagementPage() {
       } else {
         setFormError(res.error || "Failed to create college tenant.");
       }
-    } catch (err: any) {
-      setFormError(err.message || "An unexpected error occurred.");
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }

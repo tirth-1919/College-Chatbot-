@@ -1,11 +1,14 @@
 """Focused tests for shared website/PDF knowledge indexing behavior."""
 
 import uuid
+import io
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fitz
+from PIL import Image, ImageDraw
 import pytest
 
 from app.models.document import Document, DocumentPage, DocumentParagraph
@@ -14,6 +17,8 @@ from app.services.document_service import DocumentProcessingService
 from app.services.html_extractor import parse_and_clean_html
 from app.services.knowledge_service import KnowledgeService
 from app.services.pdf_processor import PDFProcessor, format_table_cells_to_markdown
+from app.services.ocr_service import ocr_engine
+from app.services.pdf_validator import PDFValidationError, validate_pdf_file
 from app.services.rag_service import RAGService
 
 
@@ -270,6 +275,102 @@ def test_pdf_processor_extracts_real_page_text_headings_and_table_cells():
     assert "## Admission Requirements" in extracted["pages"][0].extracted_text
     assert "Required documents include transcripts" in extracted["pages"][0].extracted_text
     assert format_table_cells_to_markdown([["Program", "Seats"], ["Engineering", "60"]]).count("|") > 0
+
+
+def _pdf_with_pages(
+    page_count: int,
+    *,
+    sparse_page: int | None = None,
+    image_page: int | None = None,
+) -> bytes:
+    image_buffer = io.BytesIO()
+    image = Image.new("RGB", (1000, 500), "white")
+    ImageDraw.Draw(image).text((50, 50), "Scanned admission policy from an image page", fill="black")
+    image.save(image_buffer, format="PNG")
+    doc = fitz.open()
+    for number in range(1, page_count + 1):
+        page = doc.new_page()
+        if number == image_page:
+            page.insert_image(page.rect, stream=image_buffer.getvalue())
+        elif number != sparse_page:
+            page.insert_text(
+                (72, 72),
+                f"Page {number}: academic policy text with more than fifty characters for normal extraction.",
+            )
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_pdf_processor_extracts_every_page_from_multipage_document():
+    extracted = PDFProcessor().process_pdf(_pdf_with_pages(4), "multipage.pdf", enable_ocr=False)
+
+    assert extracted["total_pages"] == 4
+    assert [page.page_number for page in extracted["pages"]] == [1, 2, 3, 4]
+    assert all(f"Page {number}:" in page.extracted_text for number, page in enumerate(extracted["pages"], 1))
+
+
+def test_pdf_processor_ocr_extracts_scanned_page(monkeypatch):
+    pdf_bytes = _pdf_with_pages(1, image_page=1)
+    ocr_result = {"text": "Scanned admission policy recovered by OCR.", "confidence": 93.5}
+    process_pixmap = MagicMock(return_value=ocr_result)
+    monkeypatch.setattr(ocr_engine, "process_pixmap", process_pixmap)
+
+    extracted = PDFProcessor().process_pdf(pdf_bytes, "scanned.pdf", enable_ocr=True)
+
+    assert extracted["pages"][0].is_scanned is True
+    assert extracted["pages"][0].ocr_applied is True
+    assert extracted["pages"][0].ocr_confidence == 93.5
+    assert extracted["ocr_applied"] is True
+    assert "recovered by OCR" in extracted["pages"][0].extracted_text
+    process_pixmap.assert_called_once()
+
+
+def test_pdf_processor_ocr_only_scanned_pages_in_mixed_document(monkeypatch):
+    pdf_bytes = _pdf_with_pages(2, image_page=2)
+    process_pixmap = MagicMock(return_value={"text": "Image page OCR recovered policy details.", "confidence": 88})
+    monkeypatch.setattr(ocr_engine, "process_pixmap", process_pixmap)
+
+    extracted = PDFProcessor().process_pdf(pdf_bytes, "mixed.pdf", enable_ocr=True)
+
+    assert extracted["pages"][0].ocr_applied is False
+    assert extracted["pages"][1].ocr_applied is True
+    assert "Page 1:" in extracted["pages"][0].extracted_text
+    assert "Image page OCR recovered" in extracted["pages"][1].extracted_text
+    process_pixmap.assert_called_once()
+
+
+def test_pdf_processor_extracts_tables_and_preserves_text(monkeypatch):
+    class FakePdf:
+        pages = [SimpleNamespace(extract_tables=lambda: [[["Program", "Seats"], ["Engineering", "60"]]])]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setitem(sys.modules, "pdfplumber", SimpleNamespace(open=lambda _stream: FakePdf()))
+    extracted = PDFProcessor().process_pdf(_pdf_with_pages(1), "table.pdf", enable_ocr=False)
+
+    page = extracted["pages"][0]
+    assert page.has_tables is True
+    assert page.tables_markdown == ["| Program | Seats |\n| --- | --- |\n| Engineering | 60 |"]
+    assert "Page 1:" in page.extracted_text
+    assert "Engineering" in page.extracted_text
+
+
+def test_pdf_validator_rejects_corrupt_pdf_with_valid_magic_header():
+    with pytest.raises(PDFValidationError, match="Corrupted or malformed PDF"):
+        validate_pdf_file(b"%PDF-1.7\\nthis is not a valid PDF object graph", "corrupt.pdf")
+
+
+def test_pdf_processor_handles_large_multipage_pdf_within_supported_limit():
+    extracted = PDFProcessor().process_pdf(_pdf_with_pages(32), "large.pdf", enable_ocr=False)
+
+    assert extracted["total_pages"] == 32
+    assert len(extracted["pages"]) == 32
+    assert extracted["pages"][-1].page_number == 32
 
 
 @pytest.mark.asyncio

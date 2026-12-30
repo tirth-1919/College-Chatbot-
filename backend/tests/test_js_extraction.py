@@ -41,6 +41,70 @@ def test_static_extraction_js_flag_detected():
     assert result.content_length < 80
 
 
+@pytest.mark.asyncio
+async def test_crawler_renders_javascript_dependent_page_and_uses_rendered_text():
+    from app.services import js_renderer
+    from app.services.crawler_service import WebsiteCrawlerService
+
+    url = "https://www.aitindia.in/admissions"
+    static_html = "<html><body><div id='root'></div></body></html>"
+    rendered_text = "Admissions details " * 30
+    rendered_html = f"<html><body><main><h1>Admissions</h1><p>{rendered_text}</p></main></body></html>"
+    with (
+        patch.object(js_renderer, "PLAYWRIGHT_AVAILABLE", True),
+        patch.object(js_renderer, "render_page_with_browser", new=AsyncMock(return_value=rendered_html)) as render,
+    ):
+        parsed, method, error = await WebsiteCrawlerService()._extract_page_content(static_html, url)
+
+    render.assert_awaited_once_with(url, timeout_ms=15000)
+    assert method == "javascript_rendered"
+    assert error is None
+    assert parsed.requires_js is False
+    assert "Admissions details" in parsed.cleaned_text
+
+
+@pytest.mark.asyncio
+async def test_empty_page_is_not_usable_when_javascript_renderer_is_unavailable():
+    from app.services import js_renderer
+    from app.services.crawler_service import WebsiteCrawlerService
+
+    service = WebsiteCrawlerService()
+    with patch.object(js_renderer, "PLAYWRIGHT_AVAILABLE", False):
+        parsed, method, error = await service._extract_page_content(
+            "<html><body></body></html>", "https://www.aitindia.in/empty"
+        )
+
+    assert method == "static_html"
+    assert parsed.content_length == 0
+    assert service.has_usable_text(parsed) is False
+    assert "renderer unavailable" in error.lower()
+
+
+@pytest.mark.asyncio
+async def test_javascript_render_failure_preserves_static_result_and_failure_reason():
+    from app.services import js_renderer
+    from app.services.crawler_service import WebsiteCrawlerService
+
+    static_html = "<html><body><div id='root'></div></body></html>"
+    with (
+        patch.object(js_renderer, "PLAYWRIGHT_AVAILABLE", True),
+        patch.object(
+            js_renderer,
+            "render_page_with_browser",
+            new=AsyncMock(side_effect=TimeoutError("navigation timeout")),
+        ),
+    ):
+        parsed, method, error = await WebsiteCrawlerService()._extract_page_content(
+            static_html, "https://www.aitindia.in/admissions"
+        )
+
+    assert method == "static_html"
+    assert parsed.requires_js is True
+    assert parsed.content_length == 0
+    assert "TimeoutError" in error
+    assert "navigation timeout" in error
+
+
 # ---------------------------------------------------------------------------
 # 3. JS fallback invoked when static content is empty
 # ---------------------------------------------------------------------------

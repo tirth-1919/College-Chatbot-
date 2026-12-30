@@ -4,6 +4,14 @@ import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { adminApiRequest } from "@/lib/api-client";
+
+interface InvitationPreview {
+  college_name?: string;
+  email: string;
+  full_name: string;
+  role_in_college?: string;
+}
+interface AcceptedInvitation { college_id?: string }
 import {
   ShieldCheck,
   Building2,
@@ -47,7 +55,7 @@ function AcceptInvitationContent() {
       }
 
       try {
-        const res = await adminApiRequest<any>(`/auth/invitations/${token}`);
+        const res = await adminApiRequest<InvitationPreview>(`/auth/invitations/${token}`);
         if (res.success && res.data) {
           setInviteInfo({
             college_name: res.data.college_name || "Assigned Institution",
@@ -89,7 +97,7 @@ function AcceptInvitationContent() {
     setError(null);
 
     try {
-      const res = await adminApiRequest<any>("/auth/accept-invitation", {
+      const res = await adminApiRequest<AcceptedInvitation>("/auth/accept-invitation", {
         method: "POST",
         body: JSON.stringify({
           invitation_token: token,

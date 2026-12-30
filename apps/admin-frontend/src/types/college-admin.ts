@@ -73,7 +73,7 @@ export interface CollegeProfile {
   secondary_brand_color?: string | null;
 
   // 8. Draft State
-  draft_profile?: Record<string, any> | null;
+  draft_profile?: Record<string, unknown> | null;
 }
 
 export interface ProfileHistoryItem {
@@ -82,7 +82,7 @@ export interface ProfileHistoryItem {
   actor_id?: string | null;
   actor_name?: string | null;
   actor_email?: string | null;
-  payload_diff?: Record<string, { old: any; new: any }> | null;
+  payload_diff?: Record<string, { old: unknown; new: unknown }> | null;
   created_at: string;
 }
 
@@ -145,7 +145,7 @@ export interface CrawlEvent {
   crawl_job_id: string;
   log_level: "INFO" | "WARNING" | "ERROR" | "SUCCESS";
   message: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   created_at: string;
 }
 
@@ -236,7 +236,7 @@ export interface KnowledgeChunk {
   heading?: string | null;
   content_hash?: string | null;
   chunk_text: string;
-  chunk_metadata?: Record<string, any>;
+  chunk_metadata?: Record<string, unknown>;
   status: "PENDING_REVIEW" | "APPROVED" | "PUBLISHED" | "REJECTED" | "STALE" | "SUPERSEDED" | "FAILED";
   is_active: boolean;
   created_at: string;

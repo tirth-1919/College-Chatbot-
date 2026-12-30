@@ -82,7 +82,7 @@ export default function UserRegisterCollegePage() {
     }));
   };
 
-  const updateField = (field: keyof FormState, value: any) => {
+  const updateField = <K extends keyof FormState>(field: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 

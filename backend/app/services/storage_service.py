@@ -277,7 +277,12 @@ class DocumentStorageService:
         storage_path: str,
         expires_in: int = 3600,
     ) -> str:
-        """Generates a short-lived signed URL for authorized viewing or downloading."""
+        """Generates a short-lived signed URL for authorized viewing or downloading.
+
+        Default expiration: 3600 seconds (1 hour).
+        """
+        if not isinstance(expires_in, int) or not 60 <= expires_in <= 3600:
+            raise ValueError("Signed URL expiration must be between 60 and 3600 seconds.")
         storage_path = self._validate_tenant_path(college_id, storage_path)
         bounded_expiry = max(1, min(int(expires_in), 3600))
         supabase = self._get_supabase()

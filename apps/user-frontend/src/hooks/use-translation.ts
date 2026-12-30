@@ -7,7 +7,9 @@ import gu from "@/locales/gu.json";
 
 export type SupportedLanguage = "en" | "hi" | "gu" | "hinglish";
 
-const translations: Record<SupportedLanguage, any> = {
+type TranslationObject = { [key: string]: string | TranslationObject };
+
+const translations: Record<SupportedLanguage, TranslationObject> = {
   en,
   hi,
   gu,
@@ -62,14 +64,14 @@ export function useTranslation() {
   const t = useCallback(
     (keyPath: string): string => {
       const keys = keyPath.split(".");
-      let current: any = translations[lang];
+      let current: string | TranslationObject = translations[lang];
 
       for (const k of keys) {
         if (current && typeof current === "object" && k in current) {
           current = current[k];
         } else {
           // Fallback to English
-          let fallback: any = translations["en"];
+          let fallback: string | TranslationObject = translations["en"];
           for (const fk of keys) {
             if (fallback && typeof fallback === "object" && fk in fallback) {
               fallback = fallback[fk];

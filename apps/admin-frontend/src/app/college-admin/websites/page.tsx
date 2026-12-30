@@ -80,8 +80,8 @@ export default function WebsiteSourcesPage() {
       } else {
         setFormError(res.error || "Failed to register website source.");
       }
-    } catch (err: any) {
-      setFormError(err.message || "An unexpected error occurred.");
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }

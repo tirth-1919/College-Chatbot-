@@ -50,6 +50,39 @@ JS_FALLBACK_THRESHOLD = 200
 class WebsiteCrawlerService:
     """Manages asynchronous web crawling runs for college institution tenants."""
 
+    @staticmethod
+    def has_usable_text(parsed_content) -> bool:
+        """Return whether extracted page content can safely enter persistence/indexing."""
+        return bool(parsed_content.cleaned_text.strip())
+
+    async def _extract_page_content(self, html: str, page_url: str):
+        """Extract static HTML, using Playwright only when the static result is thin."""
+        parsed = parse_and_clean_html(html, page_url)
+        if parsed.content_length >= JS_FALLBACK_THRESHOLD and not parsed.requires_js:
+            return parsed, "static_html", None
+
+        try:
+            from app.services.js_renderer import PLAYWRIGHT_AVAILABLE, render_page_with_browser
+            if not PLAYWRIGHT_AVAILABLE:
+                return parsed, "static_html", "JavaScript renderer unavailable (Playwright is not installed)."
+            rendered_html = await render_page_with_browser(page_url, timeout_ms=15000)
+            rendered = parse_and_clean_html(rendered_html, page_url)
+            if rendered.content_length > parsed.content_length:
+                logger.info(
+                    "JavaScript rendering improved extraction for %s: %s chars (static: %s)",
+                    page_url,
+                    rendered.content_length,
+                    parsed.content_length,
+                )
+                return rendered, "javascript_rendered", None
+            if parsed.requires_js:
+                return parsed, "static_html", "Rendered page contained no additional usable text."
+            return parsed, "static_html", None
+        except Exception as exc:
+            error = f"JavaScript rendering failed: {type(exc).__name__}: {exc}"
+            logger.warning("JavaScript rendering fallback failed for %s: %s", page_url, str(exc))
+            return parsed, "static_html", error
+
     def __init__(self, max_concurrency: int = 3, timeout_seconds: float = 12.0):
         self.max_concurrency = max_concurrency
         self.timeout_seconds = timeout_seconds
@@ -81,6 +114,14 @@ class WebsiteCrawlerService:
             job = await session.get(CrawlJob, job_id)
             if not job or job.college_id != college_id:
                 return {"success": False, "error": "Job not found"}
+            if job.source_id != source_id:
+                await self._fail_job(
+                    session,
+                    job_id,
+                    "Crawl task source does not match the source recorded on the job.",
+                    lease_token,
+                )
+                return {"success": False, "error": "Crawl job source mismatch"}
             if lease_token and lease_token != "test":
                 started = await session.execute(text("""
                     UPDATE crawl_jobs SET status='RUNNING', started_at=COALESCE(started_at, NOW())
@@ -252,28 +293,38 @@ class WebsiteCrawlerService:
                 http_status = fetch_res["status_code"]
 
                 try:
-                    parsed_content = parse_and_clean_html(raw_html, final_url)
+                    parsed_content, extraction_method, extraction_error = await self._extract_page_content(
+                        raw_html, final_url
+                    )
                 except Exception as parse_err:
                     pages_failed += 1
                     logger.warning("HTML parsing failure for %s: %s", final_url, str(parse_err))
                     continue
 
-                # JS rendering fallback
-                if parsed_content.content_length < JS_FALLBACK_THRESHOLD or parsed_content.requires_js:
-                    try:
-                        from app.services.js_renderer import render_page_with_browser, PLAYWRIGHT_AVAILABLE
-                        if PLAYWRIGHT_AVAILABLE:
-                            js_html = await render_page_with_browser(final_url, timeout_ms=15000)
-                            js_parsed = parse_and_clean_html(js_html, final_url)
-                            if js_parsed.content_length > parsed_content.content_length:
-                                parsed_content = js_parsed
-                                logger.info(
-                                    "JS rendering fallback used for %s — %s chars extracted (was %s)",
-                                    final_url, parsed_content.content_length, 0
-                                )
-                    except Exception as js_err:
-                        logger.warning("JS rendering fallback failed for %s: %s", final_url, str(js_err))
-                        # Static content (possibly empty) is kept — do not abort the page
+                if not self.has_usable_text(parsed_content):
+                    pages_failed += 1
+                    reason = (
+                        "JavaScript-dependent page yielded no usable text after rendering."
+                        if parsed_content.requires_js
+                        else "HTML response contained no usable extracted text."
+                    )
+                    async with tenant_session(college_id=college_id) as session:
+                        await self._log_event(
+                            session,
+                            job_id,
+                            "WARNING",
+                            f"Content extraction failed for {final_url}: {reason}",
+                            {
+                                "url": final_url,
+                                "http_status": http_status,
+                                "extraction_method": extraction_method,
+                                "error": extraction_error or reason,
+                            },
+                        )
+                        await self._update_job_progress(
+                            session, job_id, len(discovered_urls), pages_crawled, pages_failed
+                        )
+                    continue
 
                 # Save or deduplicate page
                 async with tenant_session(college_id=college_id, user_id=initiating_user_id) as session:
@@ -319,6 +370,7 @@ class WebsiteCrawlerService:
                         page_lookup = await session.execute(
                             select(WebsitePage).where(
                                 WebsitePage.college_id == college_id,
+                                WebsitePage.source_id == source_id,
                                 WebsitePage.url == parsed_content.url,
                             )
                         )
@@ -360,19 +412,29 @@ class WebsiteCrawlerService:
         stale_pages_marked = 0
         async with tenant_session(college_id=college_id) as session:
             final_job = await session.get(CrawlJob, job_id)
+            final_status = "FAILED" if pages_failed > 0 or pages_crawled == 0 else "COMPLETED"
+            failure_reason = None
+            if final_status == "FAILED":
+                failure_reason = (
+                    f"Crawl produced no usable pages ({pages_failed} page failures)."
+                    if pages_crawled == 0
+                    else f"Crawl finished with {pages_failed} failed page(s)."
+                )
             if lease_token and lease_token != "test":
                 completed = await session.execute(text("""
                     UPDATE crawl_jobs
-                       SET status='COMPLETED', finished_at=NOW(), pages_discovered=:discovered,
-                           pages_crawled=:crawled, pages_failed=:failed
+                       SET status=:status, failure_reason=:failure_reason, finished_at=NOW(),
+                           pages_discovered=:discovered, pages_crawled=:crawled, pages_failed=:failed
                      WHERE id=:id AND college_id=:college_id AND status='RUNNING'
                        AND lease_owner=:token AND lease_expires_at > NOW()
-                """), {"id": str(job_id), "college_id": str(college_id), "token": lease_token,
+                """), {"status": final_status, "failure_reason": failure_reason,
+                       "id": str(job_id), "college_id": str(college_id), "token": lease_token,
                        "discovered": len(discovered_urls), "crawled": pages_crawled, "failed": pages_failed})
                 if completed.rowcount != 1:
                     raise RuntimeError("Crawl job lease ownership was lost")
             elif final_job and final_job.status == "RUNNING":
-                final_job.status = "COMPLETED"
+                final_job.status = final_status
+                final_job.failure_reason = failure_reason
                 final_job.finished_at = datetime.now(timezone.utc)
                 final_job.pages_discovered = len(discovered_urls)
                 final_job.pages_crawled = pages_crawled
@@ -571,6 +633,7 @@ class WebsiteCrawlerService:
         """Saves crawled page or updates timestamp if content hash matches existing record."""
         query = select(WebsitePage).where(
             WebsitePage.college_id == college_id,
+            WebsitePage.source_id == source_id,
             WebsitePage.url == parsed.url,
         )
         res = await session.execute(query)

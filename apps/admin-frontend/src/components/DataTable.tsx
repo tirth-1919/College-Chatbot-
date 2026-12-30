@@ -22,7 +22,7 @@ interface DataTableProps<T> {
   filters?: ReactNode;
 }
 
-export function DataTable<T extends Record<string, any>>({
+export function DataTable<T extends object>({
   data,
   columns,
   searchPlaceholder = "Search records...",

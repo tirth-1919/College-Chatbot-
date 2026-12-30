@@ -27,13 +27,13 @@ describe("college registration contact names", () => {
     vi.mocked(registrationService.submitRegistration).mockResolvedValue({
       success: true,
       data: {
-        id: "reg-1",
+        id: "registration-test-id",
         tracking_code: "APP-TEST-1234",
         college_name: "Test College",
         slug: "test-college",
         official_domain: "test.example.edu",
         contact_email: "contact@test.example.edu",
-        contact_person_name: "Test Contact",
+        contact_person_name: "College Contact Person",
         contact_person_email: "contact@test.example.edu",
         status: "PENDING",
         created_at: "2026-01-01T00:00:00Z",

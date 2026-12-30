@@ -41,7 +41,7 @@ export interface SupportTicketInput {
 
 export interface UserPreferencesData {
   preferred_language: string;
-  preferences?: Record<string, any>;
+  preferences?: Record<string, unknown>;
 }
 
 export interface SwitchActionData {
@@ -184,10 +184,6 @@ export function hasDuplicateUserQuestion(
 function getSessionAccessHeaders(sessionId: string, collegeId: string): Record<string, string> | null {
   if (typeof window === "undefined" || !collegeId) return null;
   const visitorToken = getVisitorToken(sessionId);
-  const authenticated = Boolean(
-    localStorage.getItem("auth_session_active") && !localStorage.getItem(AUTH_SESSION_INVALID_KEY)
-  );
-  if (!visitorToken && !authenticated) return null;
   return {
     "X-College-ID": collegeId,
     ...(visitorToken ? { "X-Chat-Visitor-Token": visitorToken } : {}),
@@ -245,11 +241,13 @@ export const chatService = {
       });
       if (res.success && res.data) {
         const { visitor_token: visitorToken, ...session } = res.data;
-        const authenticated = typeof window !== "undefined" &&
+        const authenticated = Boolean(session.user_id) || (
+          typeof window !== "undefined" &&
           Boolean(
             localStorage.getItem("auth_session_active") &&
             !localStorage.getItem(AUTH_SESSION_INVALID_KEY)
-          );
+          )
+        );
         if (
           !isUuid(session.id) ||
           session.college_id !== collegeId ||
@@ -690,33 +688,33 @@ export const chatService = {
   async getUserPreferences(): Promise<{ success: boolean; data?: UserPreferencesData; error?: string }> {
     try {
       return await apiRequest<UserPreferencesData>("/users/preferences", { method: "GET" });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not load user preferences." };
     }
   },
 
   async updateUserPreferences(
     preferred_language: string,
-    preferences?: Record<string, any>
+    preferences?: Record<string, unknown>
   ): Promise<{ success: boolean; data?: UserPreferencesData; error?: string }> {
     try {
       return await apiRequest<UserPreferencesData>("/users/preferences", {
         method: "PUT",
         body: JSON.stringify({ preferred_language, preferences }),
       });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not update user preferences." };
     }
   },
 
-  async createSupportTicket(ticket: SupportTicketInput): Promise<{ success: boolean; data?: any; error?: string }> {
+  async createSupportTicket(ticket: SupportTicketInput): Promise<{ success: boolean; data?: { id: string }; error?: string }> {
     try {
       return await apiRequest("/support/tickets", {
         method: "POST",
         body: JSON.stringify(ticket),
       });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not create support ticket." };
     }
   },
 };

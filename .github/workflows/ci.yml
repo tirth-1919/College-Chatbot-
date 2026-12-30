@@ -2,27 +2,33 @@ name: Continuous Integration (CI)
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, development, 'feature/**', 'release/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   backend-qa:
     name: Backend tests, security, and compilation
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
           cache: pip
@@ -178,13 +184,14 @@ jobs:
   user-frontend-qa:
     name: User frontend tests, audit, and production build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -198,6 +205,14 @@ jobs:
         working-directory: apps/user-frontend
         run: npm test
 
+      - name: Lint User Frontend
+        working-directory: apps/user-frontend
+        run: npm run lint
+
+      - name: Type-check User Frontend
+        working-directory: apps/user-frontend
+        run: npx tsc --noEmit
+
       - name: Audit User Frontend Dependencies
         working-directory: apps/user-frontend
         run: npm audit --audit-level=high
@@ -209,13 +224,14 @@ jobs:
   admin-frontend-qa:
     name: Admin frontend tests, audit, and production build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -229,6 +245,14 @@ jobs:
         working-directory: apps/admin-frontend
         run: npm test
 
+      - name: Lint Admin Frontend
+        working-directory: apps/admin-frontend
+        run: npm run lint
+
+      - name: Type-check Admin Frontend
+        working-directory: apps/admin-frontend
+        run: npx tsc --noEmit
+
       - name: Audit Admin Frontend Dependencies
         working-directory: apps/admin-frontend
         run: npm audit --audit-level=high
@@ -240,10 +264,11 @@ jobs:
   diff-check:
     name: Git diff whitespace check
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
@@ -260,32 +285,61 @@ jobs:
   docker-lint-build:
     name: Docker Image Build Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: [backend-qa, user-frontend-qa, admin-frontend-qa, diff-check]
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@e92390c5fb421da1463c202d546fed0ec5c39f20 # v3.1.0
 
       - name: Build Backend Docker Image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
         with:
           context: ./backend
           push: false
           tags: college-chatbot-backend:test
 
       - name: Build User Frontend Docker Image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
         with:
           context: ./apps/user-frontend
           push: false
           tags: college-chatbot-user-frontend:test
 
       - name: Build Admin Frontend Docker Image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
         with:
           context: ./apps/admin-frontend
           push: false
           tags: college-chatbot-admin-frontend:test
+
+  ci-report:
+    name: CI Result Summary
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [backend-qa, user-frontend-qa, admin-frontend-qa, diff-check, docker-lint-build]
+    steps:
+      - name: Report job outcomes
+        env:
+          BACKEND: ${{ needs.backend-qa.result }}
+          USER_FRONTEND: ${{ needs.user-frontend-qa.result }}
+          ADMIN_FRONTEND: ${{ needs.admin-frontend-qa.result }}
+          DIFF: ${{ needs.diff-check.result }}
+          DOCKER: ${{ needs.docker-lint-build.result }}
+        run: |
+          {
+            echo '## CI results'
+            echo '| Area | Result |'
+            echo '| --- | --- |'
+            echo "| Backend, database/RLS, worker tests, Bandit, pip audit | $BACKEND |"
+            echo "| User frontend tests, lint, types, audit, build | $USER_FRONTEND |"
+            echo "| Admin frontend tests, lint, types, audit, build | $ADMIN_FRONTEND |"
+            echo "| Diff whitespace | $DIFF |"
+            echo "| Docker builds | $DOCKER |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| Trigger | ${GITHUB_EVENT_NAME} |"
+          } >> "$GITHUB_STEP_SUMMARY"

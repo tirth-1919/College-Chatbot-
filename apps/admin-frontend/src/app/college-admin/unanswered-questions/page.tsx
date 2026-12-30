@@ -14,6 +14,14 @@ type Gap = {
   status: "OPEN" | "IN_REVIEW" | "ANSWER_PROPOSED" | "RESOLVED" | "DISMISSED";
   answer_chunk_id: string | null;
 };
+type ReviewHistoryEntry = {
+  id: string;
+  action: string;
+  previous_status?: string | null;
+  new_status: string;
+  created_at: string;
+  details?: { notes?: string | null } | null;
+};
 
 export default function UnansweredQuestionsPage() {
   const [items, setItems] = useState<Gap[]>([]);
@@ -28,7 +36,7 @@ export default function UnansweredQuestionsPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [autoFaqError, setAutoFaqError] = useState("");
-  const [history, setHistory] = useState<any[] | null>(null);
+  const [history, setHistory] = useState<ReviewHistoryEntry[] | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);

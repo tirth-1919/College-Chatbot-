@@ -22,6 +22,40 @@ import {
   PlatformHealth,
   SystemSettings,
 } from "@/types/admin";
+import type { CollegeSupportTicketReply } from "@/types/college-admin";
+
+interface PendingAdminInvitation {
+  id: string;
+  college_id: string;
+  college_name?: string;
+  email: string;
+  full_name: string;
+  role_in_college: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+}
+interface PlatformAnalyticsPayload {
+  total_questions_asked?: number;
+  ai_metrics?: {
+    total_tokens?: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    average_latency_ms?: number;
+    fallback_rate_percent?: number;
+    estimated_cost_usd?: number | null;
+  };
+  top_active_colleges?: Array<{
+    name?: string;
+    queries_count?: number;
+    queries?: number;
+    tokens?: number;
+    percent?: number;
+  }>;
+  source_distribution?: Record<string, number>;
+}
+interface InvitationResult { id: string; status?: string; expires_at?: string; college_name?: string }
+interface NotificationLogEntry { id: string; status?: string; created_at?: string }
 
 export const superAdminService = {
   // 1. Dashboard Aggregations
@@ -153,7 +187,7 @@ export const superAdminService = {
     collegeId: string,
     data: { email: string; full_name: string; role_in_college?: string }
   ) {
-    return adminApiRequest<any>(`/super-admin/colleges/${collegeId}/admins/invite`, {
+    return adminApiRequest<PendingAdminInvitation>(`/super-admin/colleges/${collegeId}/admins/invite`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -162,7 +196,7 @@ export const superAdminService = {
   async getCollegeAdminsAndInvitations(collegeId: string) {
     return adminApiRequest<{
       assigned_admins: CollegeAdminItem[];
-      pending_invitations: any[];
+      pending_invitations: PendingAdminInvitation[];
     }>(`/super-admin/colleges/${collegeId}/admins`);
   },
 
@@ -174,14 +208,14 @@ export const superAdminService = {
   },
 
   async resendAdminInvitation(collegeId: string, invitationId: string) {
-    return adminApiRequest<any>(
+    return adminApiRequest<InvitationResult>(
       `/super-admin/colleges/${collegeId}/invitations/${invitationId}/resend`,
       { method: "POST" }
     );
   },
 
   async getNotificationLogs(limit: number = 50) {
-    return adminApiRequest<any[]>(`/super-admin/notifications?limit=${limit}`);
+    return adminApiRequest<NotificationLogEntry[]>(`/super-admin/notifications?limit=${limit}`);
   },
 
   // 5. User Directory
@@ -310,9 +344,9 @@ export const superAdminService = {
 
   // 7. Telemetry & Analytics
   getCachedUsageAnalytics(timeRange: string = "30D"): UsageAnalytics | null {
-    const raw = getCachedAdminData<any>(`/analytics/platform?time_range=${encodeURIComponent(timeRange)}`);
+    const raw = getCachedAdminData<PlatformAnalyticsPayload>(`/analytics/platform?time_range=${encodeURIComponent(timeRange)}`);
     if (!raw) return null;
-    const ai = (raw.ai_metrics ?? {}) as Record<string, any>;
+    const ai = raw.ai_metrics ?? {};
     const colleges = Array.isArray(raw.top_active_colleges) ? raw.top_active_colleges : [];
     return {
       total_queries: raw.total_questions_asked ?? 0,
@@ -322,10 +356,11 @@ export const superAdminService = {
       average_latency_ms: ai.average_latency_ms ?? 0,
       fallback_rate_percent: ai.fallback_rate_percent ?? 0,
       estimated_cost_usd: ai.estimated_cost_usd ?? null,
-      top_colleges: colleges.map((c: Record<string, any>) => ({
+      top_colleges: colleges.map((c) => ({
         name: c.name ?? "Unknown",
         queries: c.queries_count ?? c.queries ?? 0,
         ...(typeof c.tokens === "number" ? { tokens: c.tokens } : {}),
+        percent: c.percent ?? 0,
       })),
       source_distribution: raw.source_distribution ?? {},
     };
@@ -342,10 +377,12 @@ export const superAdminService = {
   async getUsageAnalytics(
     timeRange: string = "30D"
   ): Promise<{ success: boolean; message?: string; data?: UsageAnalytics; error?: string }> {
-    const res = await adminApiRequest<any>(`/analytics/platform?time_range=${encodeURIComponent(timeRange)}`);
-    if (!res.success || !res.data) return res;
-    const p = res.data as Record<string, any>;
-    const ai = (p.ai_metrics ?? {}) as Record<string, any>;
+    const res = await adminApiRequest<PlatformAnalyticsPayload>(`/analytics/platform?time_range=${encodeURIComponent(timeRange)}`);
+    if (!res.success || !res.data) {
+      return { success: false, message: res.message, error: res.error };
+    }
+    const p = res.data;
+    const ai = p.ai_metrics ?? {};
     const colleges = Array.isArray(p.top_active_colleges) ? p.top_active_colleges : [];
     const normalized: UsageAnalytics = {
       total_queries: p.total_questions_asked ?? 0,
@@ -355,7 +392,7 @@ export const superAdminService = {
       average_latency_ms: ai.average_latency_ms ?? 0,
       fallback_rate_percent: ai.fallback_rate_percent ?? 0,
       estimated_cost_usd: ai.estimated_cost_usd ?? null,
-      top_colleges: colleges.map((c: Record<string, any>) => ({
+      top_colleges: colleges.map((c) => ({
         name: c.name ?? "Unknown",
         queries: c.queries ?? 0,
         ...(typeof c.tokens === "number" ? { tokens: c.tokens } : {}),
@@ -374,7 +411,7 @@ export const superAdminService = {
 
   async getPlatformAnalytics(timeRange: string = "30D") {
     try {
-      const res = await adminApiRequest<any>(`/analytics/platform?time_range=${timeRange}`);
+      const res = await this.getUsageAnalytics(timeRange);
       if (res.success && res.data) return res;
     } catch (e) {}
     return adminApiRequest<UsageAnalytics>("/super-admin/analytics");
@@ -426,19 +463,19 @@ export const superAdminService = {
   async getTicketDetail(ticketId: string): Promise<{ success: boolean; message?: string; data?: SupportTicket; error?: string }> {
     try {
       return await adminApiRequest<SupportTicket>(`/support/tickets/${ticketId}`);
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not load support ticket." };
     }
   },
 
-  async addTicketReply(ticketId: string, messageText: string, isInternal: boolean = false): Promise<{ success: boolean; message?: string; data?: any; error?: string }> {
+  async addTicketReply(ticketId: string, messageText: string, isInternal: boolean = false): Promise<{ success: boolean; message?: string; data?: CollegeSupportTicketReply; error?: string }> {
     try {
-      return await adminApiRequest<any>(`/support/tickets/${ticketId}/replies`, {
+      return await adminApiRequest<CollegeSupportTicketReply>(`/support/tickets/${ticketId}/replies`, {
         method: "POST",
         body: JSON.stringify({ message_text: messageText, is_internal: isInternal }),
       });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not add support ticket reply." };
     }
   },
 

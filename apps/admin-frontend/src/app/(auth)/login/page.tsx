@@ -94,7 +94,7 @@ function AdminLoginContent() {
     setError(null);
     setLoading(true);
 
-    let res = await adminApiRequest<{
+    const res = await adminApiRequest<{
       access_token?: string | null;
       refresh_token?: string;
       user_id: string;

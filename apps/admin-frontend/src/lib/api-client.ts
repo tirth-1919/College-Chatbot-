@@ -85,8 +85,8 @@ interface CacheEntry<T> {
   timestamp: number;
 }
 
-const adminCache = new Map<string, CacheEntry<any>>();
-const adminInFlight = new Map<string, Promise<any>>();
+const adminCache = new Map<string, CacheEntry<unknown>>();
+const adminInFlight = new Map<string, Promise<AdminApiResult<unknown>>>();
 const CACHE_FRESH_TTL_MS = 60000; // 60s fresh window for instant admin click-throughs
 
 export function getAdminCacheKey(endpoint: string): string {
@@ -154,13 +154,13 @@ export async function adminApiRequest<T>(
           })
           .catch(() => {});
       }
-      return cached.data;
+      return cached.data as AdminApiResult<T>;
     }
   }
 
   // 2. In-flight request deduplication
   if (isCacheable && adminInFlight.has(cacheKey)) {
-    return adminInFlight.get(cacheKey)!;
+    return adminInFlight.get(cacheKey)! as Promise<AdminApiResult<T>>;
   }
 
   const promise = (async () => {
@@ -232,7 +232,7 @@ async function rawAdminApiRequest<T>(
       typeof res.headers?.get === "function"
         ? res.headers.get("content-type") || ""
         : "";
-    let data: any;
+    let data: unknown;
     if (typeof res.json === "function" && (contentType.includes("application/json") || typeof res.text !== "function")) {
       data = await res.json();
     } else if (typeof res.text === "function") {
@@ -245,17 +245,19 @@ async function rawAdminApiRequest<T>(
     }
 
     if (!res.ok) {
+      const record = isRecord(data) ? data : {};
+      const detailValue = record.detail;
       const detail =
-        typeof data?.detail === "string"
-          ? data.detail
-          : Array.isArray(data?.detail)
-            ? data.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ")
+        typeof detailValue === "string"
+          ? detailValue
+          : Array.isArray(detailValue)
+            ? detailValue.map(validationMessage).filter(Boolean).join("; ")
             : null;
-      const requestId = data?.request_id || res.headers.get("X-Request-ID") || undefined;
+      const requestId = typeof record.request_id === "string" ? record.request_id : res.headers.get("X-Request-ID") || undefined;
       const fallback = res.status === 404
         ? `API route not found (404): ${getApiBase()}${endpoint}. Make sure the backend API is running.`
         : "An administrative API error occurred.";
-      const error = detail || data?.message || data?.error || fallback;
+      const error = detail || (typeof record.message === "string" ? record.message : null) || (typeof record.error === "string" ? record.error : null) || fallback;
       return {
         success: false,
         error: requestId ? `${error} (Request ID: ${requestId})` : error,
@@ -263,18 +265,27 @@ async function rawAdminApiRequest<T>(
         requestId,
       };
     }
-    if (!data || typeof data !== "object") {
+    if (!isRecord(data)) {
       return {
         success: false,
         error: "The backend returned an invalid administrative API response.",
       };
     }
-    return data;
-  } catch (err: any) {
+    return data as unknown as AdminApiResult<T>;
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err.message || "Failed to reach backend management API.",
+      error: err instanceof Error ? err.message : "Failed to reach backend management API.",
     };
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validationMessage(value: unknown): string {
+  if (!isRecord(value)) return "";
+  return typeof value.msg === "string" ? value.msg : "";
 }
 

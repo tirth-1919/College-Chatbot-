@@ -223,8 +223,7 @@ def _chat_env(*, chat_session, rag_result, college_header=None,
             patch("app.api.v1.chat.ChatRepository.get_session", get_session_mock), \
             patch("app.api.v1.chat.CollegeRepository.get_by_id", get_college_mock), \
             patch("app.api.v1.chat.answer_structured_question", new=AsyncMock(return_value=None)), \
-            patch("app.api.v1.chat.rag_service", rag_mock), \
-            patch("app.api.v1.chat.should_sample_answer_quality", return_value=False):
+            patch("app.api.v1.chat.rag_service", rag_mock):
         yield SimpleNamespace(
             log=log, set_rls=set_rls_mock, create=create_mock, update=update_mock,
             get_session=get_session_mock, get_college=get_college_mock, rag=rag_mock,

@@ -174,8 +174,8 @@ export default function DocumentManagementPage() {
       } else {
         setUploadError(res.error || "Failed to process document upload.");
       }
-    } catch (err: any) {
-      setUploadError(err.message || "An unexpected error occurred during upload.");
+    } catch (err: unknown) {
+      setUploadError(err instanceof Error ? err.message : "An unexpected error occurred during upload.");
     } finally {
       setIsUploading(false);
     }

@@ -22,10 +22,28 @@ import {
   CollegeAnalytics,
   CollegeIntentAnalytics,
   CollegeSupportTicket,
+  CollegeSupportTicketReply,
   CollegeFeedback,
   FeedbackReviewStatus,
   CollegeNotification,
 } from "@/types/college-admin";
+
+interface UnansweredQuestionReview {
+  id: string | null;
+  question_key: string;
+  question_text: string;
+  occurrence_count: number;
+  status: "OPEN" | "IN_REVIEW" | "ANSWER_PROPOSED" | "RESOLVED" | "DISMISSED";
+  answer_chunk_id: string | null;
+}
+export interface QuestionReviewHistory {
+  id: string;
+  action: string;
+  previous_status?: string | null;
+  new_status: string;
+  created_at: string;
+  details?: { notes?: string | null } | null;
+}
 
 export const collegeAdminService = {
   // 1. Dashboard Overview
@@ -55,15 +73,15 @@ export const collegeAdminService = {
     });
   },
 
-  async saveDraft(draftData: Record<string, any>) {
-    return adminApiRequest<Record<string, any>>("/college-admin/profile/draft", {
+  async saveDraft(draftData: Record<string, unknown>) {
+    return adminApiRequest<Record<string, unknown>>("/college-admin/profile/draft", {
       method: "POST",
       body: JSON.stringify({ draft_data: draftData }),
     });
   },
 
   async getDraft() {
-    return adminApiRequest<Record<string, any> | null>("/college-admin/profile/draft");
+    return adminApiRequest<Record<string, unknown> | null>("/college-admin/profile/draft");
   },
 
   async deleteDraft() {
@@ -313,7 +331,7 @@ export const collegeAdminService = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (status) params.set("status", status);
     const query = `?${params.toString()}`;
-    return adminApiRequest<any[]>(`/college-admin/unanswered-questions${query}`, { forceFresh: true });
+    return adminApiRequest<UnansweredQuestionReview[]>(`/college-admin/unanswered-questions${query}`, { forceFresh: true });
   },
 
   async startUnansweredQuestionReview(questionText: string) {
@@ -338,7 +356,7 @@ export const collegeAdminService = {
   },
 
   async getUnansweredQuestionHistory(reviewId: string) {
-    return adminApiRequest<any[]>(`/college-admin/unanswered-questions/reviews/${reviewId}/history`, { forceFresh: true });
+    return adminApiRequest<QuestionReviewHistory[]>(`/college-admin/unanswered-questions/reviews/${reviewId}/history`, { forceFresh: true });
   },
 
   async submitReviewDecision(
@@ -504,19 +522,19 @@ export const collegeAdminService = {
   async getTicketDetail(ticketId: string): Promise<{ success: boolean; message?: string; data?: CollegeSupportTicket; error?: string }> {
     try {
       return await adminApiRequest<CollegeSupportTicket>(`/support/tickets/${ticketId}`);
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not load support ticket." };
     }
   },
 
-  async addTicketReply(ticketId: string, messageText: string, isInternal: boolean = false): Promise<{ success: boolean; message?: string; data?: any; error?: string }> {
+  async addTicketReply(ticketId: string, messageText: string, isInternal: boolean = false): Promise<{ success: boolean; message?: string; data?: CollegeSupportTicketReply; error?: string }> {
     try {
-      return await adminApiRequest<any>(`/support/tickets/${ticketId}/replies`, {
+      return await adminApiRequest<CollegeSupportTicketReply>(`/support/tickets/${ticketId}/replies`, {
         method: "POST",
         body: JSON.stringify({ message_text: messageText, is_internal: isInternal }),
       });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not add support ticket reply." };
     }
   },
 
@@ -578,7 +596,13 @@ export const collegeAdminService = {
   },
 
   // 10. Notifications
-  async getNotifications(unreadOnly: boolean = false) {
+  async getNotifications(unreadOnly: boolean = false): Promise<{
+    success: boolean;
+    data?: CollegeNotification[];
+    unread_count?: number;
+    message?: string;
+    error?: string;
+  }> {
     try {
       const res = await adminApiRequest<{ items: CollegeNotification[]; unread_count: number }>(
         `/notifications?unread_only=${unreadOnly}`
@@ -587,22 +611,26 @@ export const collegeAdminService = {
         return { success: true, data: res.data.items, unread_count: res.data.unread_count };
       }
     } catch (e) { }
-    return adminApiRequest<CollegeNotification[]>("/college-admin/notifications");
+    const response = await adminApiRequest<CollegeNotification[]>("/college-admin/notifications");
+    return {
+      ...response,
+      unread_count: response.data?.filter((notification) => !notification.is_read).length,
+    };
   },
 
   async markNotificationRead(id: string) {
     try {
       return await adminApiRequest(`/notifications/${id}/read`, { method: "PATCH" });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not mark notification as read." };
     }
   },
 
   async markAllNotificationsRead() {
     try {
       return await adminApiRequest("/notifications/read-all", { method: "POST" });
-    } catch (e: any) {
-      return { success: false, error: e.message };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Could not mark notifications as read." };
     }
   },
 
@@ -622,14 +650,14 @@ export const collegeAdminService = {
         documents_uploaded: boolean;
         knowledge_ready: boolean;
         is_completed: boolean;
-        step_data: Record<string, any>;
+        step_data: Record<string, unknown>;
         updated_at: string | null;
       }>("/college-admin/onboarding");
       if (res.success && res.data) {
         return res;
       }
-    } catch (e: any) {
-      return { success: false, error: e?.message || "Onboarding status is unavailable." };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Onboarding status is unavailable." };
     }
     return { success: false, error: "Onboarding status is unavailable." };
   },
@@ -640,32 +668,32 @@ export const collegeAdminService = {
     website_configured?: boolean;
     documents_uploaded?: boolean;
     knowledge_ready?: boolean;
-    step_data?: Record<string, any>;
+    step_data?: Record<string, unknown>;
   }) {
     try {
-      const res = await adminApiRequest<any>("/college-admin/onboarding", {
+      const res = await adminApiRequest<{ current_step: number; is_completed: boolean }>("/college-admin/onboarding", {
         method: "PATCH",
         body: JSON.stringify(data),
       });
       if (res.success && res.data) {
         return res;
       }
-    } catch (e: any) {
-      return { success: false, error: e?.message || "Onboarding progress could not be saved." };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Onboarding progress could not be saved." };
     }
     return { success: false, error: "Onboarding progress could not be saved." };
   },
 
   async completeOnboarding() {
     try {
-      const res = await adminApiRequest<any>("/college-admin/onboarding/complete", {
+      const res = await adminApiRequest<{ is_completed: boolean }>("/college-admin/onboarding/complete", {
         method: "POST",
       });
       if (res.success && res.data) {
         return res;
       }
-    } catch (e: any) {
-      return { success: false, error: e?.message || "Onboarding could not be completed." };
+    } catch (e: unknown) {
+      return { success: false, error: e instanceof Error ? e.message : "Onboarding could not be completed." };
     }
     return { success: false, error: "Onboarding could not be completed." };
   },

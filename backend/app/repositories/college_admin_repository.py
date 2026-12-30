@@ -421,8 +421,9 @@ class CollegeAdminRepository:
         search: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        source_id: Optional[uuid.UUID] = None,
     ) -> List[KnowledgeChunk]:
-        """Lists knowledge chunks scoped by college with category and text filters."""
+        """Lists college-scoped knowledge chunks with optional source filtering."""
         query = (
             select(KnowledgeChunk)
             .where(KnowledgeChunk.college_id == college_id)
@@ -434,6 +435,8 @@ class CollegeAdminRepository:
             query = query.where(KnowledgeChunk.status == status)
         if source_type:
             query = query.where(KnowledgeChunk.source_type == source_type)
+        if source_id is not None:
+            query = query.where(KnowledgeChunk.source_id == source_id)
         if category and category.upper() != "ALL":
             query = query.where(KnowledgeChunk.category == category.upper())
         if search:

@@ -26,7 +26,7 @@ export default function CollegeNotificationsPage() {
       if (res.success && res.data) {
         setNotifications(res.data);
         const unread = res.data.filter((n) => n.is_read === false).length;
-        setUnreadCount((res as any).unread_count !== undefined ? (res as any).unread_count : unread);
+        setUnreadCount(res.unread_count ?? unread);
       }
     } catch (err) {
       console.error("Failed to load notifications:", err);

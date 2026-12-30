@@ -43,7 +43,7 @@ vi.stubGlobal("localStorage", {
 vi.mock("next/link", async () => {
   const { createElement } = await import("react");
   return {
-    default: ({ children, ...rest }: any) => createElement("a", rest, children),
+    default: ({ children, ...rest }: React.ComponentProps<"a">) => createElement("a", rest, children),
   };
 });
 

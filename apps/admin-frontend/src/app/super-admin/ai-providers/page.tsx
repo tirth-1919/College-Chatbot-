@@ -115,8 +115,8 @@ export default function AIProvidersPage() {
         setFastestNotice("Evaluated live models. Current priorities are already aligned with fastest response speeds.");
         setTimeout(() => setFastestNotice(null), 5000);
       }
-    } catch (err: any) {
-      setFastestNotice(err?.message || "Speed evaluation completed.");
+    } catch (err: unknown) {
+      setFastestNotice(err instanceof Error ? err.message : "Speed evaluation completed.");
       setTimeout(() => setFastestNotice(null), 5000);
     } finally {
       setIsOptimizing(false);
@@ -153,8 +153,8 @@ export default function AIProvidersPage() {
       } else {
         setFormError(res.error || "Failed to register AI provider.");
       }
-    } catch (err: any) {
-      setFormError(err.message || "An unexpected error occurred.");
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }

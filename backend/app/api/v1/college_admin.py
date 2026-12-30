@@ -1191,7 +1191,7 @@ async def get_document_status(
 )
 async def get_document_download_url(
     document_id: uuid.UUID,
-    expires_in: int = Query(3600, ge=60, le=86400, description="Expiration in seconds"),
+    expires_in: int = Query(3600, ge=60, le=3600, description="Expiration in seconds"),
     ctx: CollegeTenantContext = Depends(get_college_context),
 ):
     """Generates temporary signed download URL for an authorized document."""
@@ -1509,6 +1509,7 @@ async def stream_local_document(
 async def list_knowledge_chunks(
     status_filter: Optional[str] = Query(None, description="PENDING_REVIEW, APPROVED, PUBLISHED, REJECTED, STALE"),
     source_type: Optional[str] = Query(None, description="OFFICIAL_WEBSITE, WEBSITE, DOCUMENT, or PDF"),
+    source_id: Optional[uuid.UUID] = Query(None, description="Filter by the originating document or website source UUID"),
     category: Optional[str] = Query(None, description="Filter by 15 categories (ADMISSIONS, FEES, COURSES, etc.)"),
     search: Optional[str] = Query(None, description="Search keyword in chunk text"),
     limit: int = 50,
@@ -1522,6 +1523,7 @@ async def list_knowledge_chunks(
         college.id,
         status=status_filter,
         source_type=source_type,
+        source_id=source_id,
         category=category,
         search=search,
         limit=limit,

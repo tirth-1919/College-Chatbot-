@@ -4,7 +4,6 @@ Tests the complete upload pipeline, storage interaction, broker failure handling
 and signed URL generation for PDF documents.
 """
 
-import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
@@ -462,7 +461,7 @@ async def test_dispatch_broker_failure_leaves_document_retryable():
 
 # Test 11b: retryable failures remain claimable and are not marked FAILED.
 def test_celery_task_keeps_document_claimable_before_retry():
-    from app.tasks.document_tasks import document_service, process_pdf_document_task
+    from app.tasks.document_tasks import process_pdf_document_task
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
@@ -477,20 +476,50 @@ def test_celery_task_keeps_document_claimable_before_retry():
     def fake_retry(exc, countdown):
         raise FakeRetry("retry") from exc
 
-    async def fail_processing(**_):
-        raise RuntimeError("simulated processing failure")
-
     with (
         patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
-        patch("app.tasks.document_tasks.settings.ENVIRONMENT", "test"),
-        patch("app.tasks.document_tasks.run_async", side_effect=asyncio.run),
-        patch.object(document_service, "execute_document_processing", side_effect=fail_processing),
+        patch("app.tasks.document_tasks.run_with_renewable_lease", new=MagicMock(return_value=object())),
+        patch("app.tasks.document_tasks.document_service.execute_document_processing", new=MagicMock()),
+        patch(
+            "app.tasks.document_tasks.run_async",
+            side_effect=RuntimeError("simulated processing failure"),
+        ),
         patch.object(process_pdf_document_task, "retry", side_effect=fake_retry),
     ):
         with pytest.raises(FakeRetry):
             process_pdf_document_task.run(str(document_id), str(college_id))
 
     assert mark_calls == []
+
+
+def test_celery_task_recovers_on_retry_without_marking_document_failed():
+    from app.tasks.document_tasks import process_pdf_document_task
+
+    document_id, college_id = uuid.uuid4(), uuid.uuid4()
+    run_results = [RuntimeError("temporary extraction failure"), {"success": True, "pages": 3}]
+
+    def run_once(_awaitable):
+        result = run_results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    class FakeRetry(Exception):
+        pass
+
+    with (
+        patch("app.tasks.document_tasks.run_with_renewable_lease", new=MagicMock(return_value=object())),
+        patch("app.tasks.document_tasks.run_async", side_effect=run_once),
+        patch("app.tasks.document_tasks._run_mark_failed_sync") as mark_failed,
+        patch.object(process_pdf_document_task, "retry", side_effect=FakeRetry("retry")),
+    ):
+        with pytest.raises(FakeRetry):
+            process_pdf_document_task.run(str(document_id), str(college_id))
+        recovered = process_pdf_document_task.run(str(document_id), str(college_id))
+
+    assert recovered == {"success": True, "pages": 3}
+    assert run_results == []
+    mark_failed.assert_not_called()
 
 
 # Test 11c: task exhausts retries → document ends in FAILED with failure_reason set
@@ -504,7 +533,7 @@ def test_celery_task_exhausted_retries_ends_in_failed():
     Uses process_pdf_document_task.run() so the real task self is in scope;
     self.retry is patched to simulate MaxRetriesExceededError on last attempt.
     """
-    from app.tasks.document_tasks import document_service, process_pdf_document_task
+    from app.tasks.document_tasks import process_pdf_document_task
 
     document_id = uuid.uuid4()
     college_id = uuid.uuid4()
@@ -513,21 +542,19 @@ def test_celery_task_exhausted_retries_ends_in_failed():
     def recording_sync(doc_id, col_id, reason, lease_token=None):
         mark_calls.append((doc_id, col_id, reason))
 
-    async def fail_processing(**_):
-        raise RuntimeError("persistent processing error")
-
     process_pdf_document_task.push_request(retries=2)
     try:
-        with (
-            patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
-            patch(
-                "app.tasks.document_tasks.run_async",
-                side_effect=asyncio.run,
-            ),
-            patch.object(document_service, "execute_document_processing", side_effect=fail_processing),
-        ):
-            with pytest.raises(RuntimeError, match="persistent processing error"):
-                process_pdf_document_task.run(str(document_id), str(college_id))
+      with (
+        patch("app.tasks.document_tasks._run_mark_failed_sync", side_effect=recording_sync),
+        patch("app.tasks.document_tasks.run_with_renewable_lease", new=MagicMock(return_value=object())),
+        patch("app.tasks.document_tasks.document_service.execute_document_processing", new=MagicMock()),
+        patch(
+            "app.tasks.document_tasks.run_async",
+            side_effect=Exception("persistent processing error"),
+        ),
+      ):
+        with pytest.raises(Exception, match="persistent processing error"):
+            process_pdf_document_task.run(str(document_id), str(college_id))
     finally:
         process_pdf_document_task.pop_request()
 

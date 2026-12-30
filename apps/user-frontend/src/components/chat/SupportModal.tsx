@@ -12,6 +12,8 @@ interface SupportModalProps {
 }
 
 export function SupportModal({ collegeId, sessionId, isOpen, onClose }: SupportModalProps) {
+  const categories = ["CHATBOT", "INCORRECT_ANSWER", "MISSING_INFO", "DOCUMENT", "LOGIN", "TECHNICAL", "OTHER"] as const satisfies readonly SupportTicketInput["category"][];
+  const priorities = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const satisfies readonly SupportTicketInput["priority"][];
   const [subject, setSubject] = useState("");
   const [category, setCategory] = useState<SupportTicketInput["category"]>("CHATBOT");
   const [priority, setPriority] = useState<SupportTicketInput["priority"]>("MEDIUM");
@@ -114,7 +116,10 @@ export function SupportModal({ collegeId, sessionId, isOpen, onClose }: SupportM
                 </label>
                 <select
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as any)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if ((categories as readonly string[]).includes(value)) setCategory(value as SupportTicketInput["category"]);
+                  }}
                   className="w-full p-2.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-[#F5F5F5] text-xs focus:outline-none focus:border-[#6366F1] transition"
                 >
                   <option value="CHATBOT">Chatbot Response Issue</option>
@@ -133,7 +138,10 @@ export function SupportModal({ collegeId, sessionId, isOpen, onClose }: SupportM
                 </label>
                 <select
                   value={priority}
-                  onChange={(e) => setPriority(e.target.value as any)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if ((priorities as readonly string[]).includes(value)) setPriority(value as SupportTicketInput["priority"]);
+                  }}
                   className="w-full p-2.5 rounded-lg bg-[#1F1F23] border border-[#2A2A30] text-[#F5F5F5] text-xs focus:outline-none focus:border-[#6366F1] transition"
                 >
                   <option value="LOW">Low</option>

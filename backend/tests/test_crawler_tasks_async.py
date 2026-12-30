@@ -10,6 +10,8 @@ All tests use mocks — no live Redis, no live Supabase, no live DB.
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -110,6 +112,8 @@ def test_run_website_crawl_job_reuses_persistent_loop_and_runs_coroutine():
         # Tenant isolation: the college id is passed through unchanged.
         assert status_updates[0][2] == COLLEGE_ID
         assert status_updates[1][2] == COLLEGE_ID
+        assert status_updates[0][3] == SOURCE_ID
+        assert status_updates[1][3] == SOURCE_ID
     finally:
         # Detach the loop created here so it cannot leak into later tests.
         loop = document_tasks._worker_loop
@@ -144,15 +148,11 @@ def test_run_website_crawl_job_failure_propagates_and_retries():
         retry_calls.append((exc, countdown))
         raise FakeRetry("retry scheduled") from exc
 
-    def fail_async(coro):
-        coro.close()
-        raise RuntimeError("crawl execution blew up")
-
     with (
-        patch("app.tasks.crawler_tasks.run_async", side_effect=fail_async),
-        # Replace the async method with a *sync* MagicMock so calling it does not
-        # create an un-awaited coroutine (the mocked run_async raises before any
-        # await would happen).
+        patch("app.tasks.crawler_tasks.run_async", side_effect=RuntimeError("crawl execution blew up")),
+        patch("app.tasks.crawler_tasks.run_with_renewable_lease", new=MagicMock(return_value=object())),
+        # Sync mocks prevent creating nested coroutines when run_async fails
+        # before scheduling the work.
         patch.object(crawler_tasks.crawler_service, "execute_crawl_job", new=MagicMock()),
         patch.object(crawler_tasks.run_website_crawl_job, "retry", side_effect=fake_retry),
     ):
@@ -185,15 +185,14 @@ def test_run_website_crawl_job_surfaces_service_failure_without_retry():
 
     failure_result = {"success": False, "error": "College tenant not found"}
 
-    async def fail_without_retry(*_args, **_kwargs):
-        return failure_result
-
     def must_not_retry(exc, countdown):
         raise AssertionError("service-level failure must not be retried") from exc
 
     with (
-        patch("app.tasks.crawler_tasks.run_async", side_effect=asyncio.run),
-        patch.object(crawler_tasks.crawler_service, "execute_crawl_job", side_effect=fail_without_retry),
+        patch("app.tasks.crawler_tasks.run_async", return_value=failure_result),
+        patch("app.tasks.crawler_tasks.run_with_renewable_lease", new=MagicMock(return_value=object())),
+        # Sync mocks so no un-awaited coroutine is created.
+        patch.object(crawler_tasks.crawler_service, "execute_crawl_job", new=MagicMock()),
         patch.object(crawler_tasks.run_website_crawl_job, "retry", side_effect=must_not_retry),
     ):
         result = crawler_tasks.run_website_crawl_job.run(
@@ -226,10 +225,11 @@ async def test_save_or_deduplicate_page_marks_new_or_changed_content():
         content_length=28,
     )
 
+    source_id = uuid.uuid4()
     changed = await service._save_or_deduplicate_page(
         session=session,
         college_id=uuid.uuid4(),
-        source_id=uuid.uuid4(),
+        source_id=source_id,
         job_id=uuid.uuid4(),
         parsed=parsed,
         http_status=200,
@@ -237,3 +237,53 @@ async def test_save_or_deduplicate_page_marks_new_or_changed_content():
 
     assert changed is True
     session.add.assert_called_once()
+    assert session.add.call_args.args[0].source_id == source_id
+
+
+@pytest.mark.asyncio
+async def test_crawl_job_rejects_a_task_source_that_does_not_match_job():
+    from importlib import import_module
+
+    crawler_module = import_module("app.services.crawler_service")
+
+    college_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    source_id = uuid.uuid4()
+    other_source_id = uuid.uuid4()
+    session = MagicMock()
+    session.get = AsyncMock(
+        side_effect=[
+            SimpleNamespace(id=college_id),
+            SimpleNamespace(id=source_id, college_id=college_id),
+            SimpleNamespace(id=job_id, college_id=college_id, source_id=other_source_id),
+        ]
+    )
+    session.flush = AsyncMock()
+
+    @asynccontextmanager
+    async def tenant_session(**_kwargs):
+        yield session
+
+    service = crawler_module.WebsiteCrawlerService()
+    with (
+        patch.object(crawler_module, "tenant_session", tenant_session),
+        patch.object(service, "_fail_job", new=AsyncMock()) as fail_job,
+    ):
+        result = await service.execute_crawl_job(job_id, college_id, source_id)
+
+    assert result == {"success": False, "error": "Crawl job source mismatch"}
+    fail_job.assert_awaited_once()
+    assert "does not match" in fail_job.await_args.args[2]
+
+
+@pytest.mark.parametrize(
+    ("cleaned_text", "expected"),
+    [("", False), ("  \n  ", False), ("Admissions information", True)],
+)
+def test_crawler_only_accepts_pages_with_usable_extracted_text(cleaned_text, expected):
+    from importlib import import_module
+
+    crawler_module = import_module("app.services.crawler_service")
+    parsed_content = SimpleNamespace(cleaned_text=cleaned_text)
+
+    assert crawler_module.WebsiteCrawlerService.has_usable_text(parsed_content) is expected

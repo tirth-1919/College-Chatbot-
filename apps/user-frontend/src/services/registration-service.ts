@@ -57,7 +57,7 @@ export interface RegistrationDetailData {
   accreditation_details?: string;
   website_url?: string;
   logo_url?: string;
-  supporting_documents?: Array<any>;
+  supporting_documents?: CollegeRegistrationPayload["supporting_documents"];
   status: "PENDING" | "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "ADDITIONAL_INFORMATION_REQUIRED";
   tracking_code: string;
   initial_admin_name?: string;
@@ -108,7 +108,7 @@ export const registrationService = {
   async submitAdditionalInfo(
     trackingCode: string,
     additionalInfo: string,
-    additionalDocs: Array<any> = []
+    additionalDocs: NonNullable<CollegeRegistrationPayload["supporting_documents"]> = []
   ): Promise<{
     success: boolean;
     data?: RegistrationDetailData;

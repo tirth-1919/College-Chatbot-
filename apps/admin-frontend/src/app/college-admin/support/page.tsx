@@ -44,7 +44,7 @@ export default function CollegeSupportAndFeedbackPage() {
   const [loadingReplies, setLoadingReplies] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [isInternal, setIsInternal] = useState(false);
-  const [resolutionStatus, setResolutionStatus] = useState("RESOLVED");
+  const [resolutionStatus, setResolutionStatus] = useState<CollegeSupportTicket["status"]>("RESOLVED");
   const [responseNotes, setResponseNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -130,7 +130,7 @@ export default function CollegeSupportAndFeedbackPage() {
         resolutionStatus,
         responseNotes
       );
-      setSelectedTicket((prev) => prev ? { ...prev, status: resolutionStatus as any, resolution_notes: responseNotes } : null);
+      setSelectedTicket((prev) => prev ? { ...prev, status: resolutionStatus, resolution_notes: responseNotes } : null);
       fetchData();
     } catch (err) {
       console.error("Failed to resolve ticket:", err);
@@ -147,7 +147,7 @@ export default function CollegeSupportAndFeedbackPage() {
     try {
       const res = await collegeAdminService.addTicketReply(selectedTicket.id, replyText.trim(), isInternal);
       if (res.success) {
-        const newReply: CollegeSupportTicketReply = (res as any).data || {
+        const newReply: CollegeSupportTicketReply = res.data || {
           id: "reply-" + Date.now(),
           ticket_id: selectedTicket.id,
           sender_user_id: "admin",
@@ -585,7 +585,12 @@ export default function CollegeSupportAndFeedbackPage() {
                 <label className="text-[#A1A1AA] font-medium">Status:</label>
                 <select
                   value={resolutionStatus}
-                  onChange={(e) => setResolutionStatus(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (["OPEN", "IN_PROGRESS", "WAITING_FOR_USER", "RESOLVED", "CLOSED"].includes(value)) {
+                      setResolutionStatus(value as CollegeSupportTicket["status"]);
+                    }
+                  }}
                   className="bg-[#1F1F23] border border-[#2A2A30] rounded-lg px-2.5 py-1 text-[#F5F5F5] focus:outline-none focus:border-[#10B981]"
                 >
                   <option value="OPEN">OPEN (Awaiting Staff)</option>

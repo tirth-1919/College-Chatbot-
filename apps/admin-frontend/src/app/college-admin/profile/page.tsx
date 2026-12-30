@@ -266,7 +266,8 @@ export default function CollegeProfilePage() {
         // Check if draft exists
         if (res.data.draft_profile && Object.keys(res.data.draft_profile).length > 0) {
           setHasDraft(true);
-          setDraftTimestamp(res.data.draft_profile._saved_at || null);
+          const savedAt = res.data.draft_profile._saved_at;
+          setDraftTimestamp(typeof savedAt === "string" ? savedAt : null);
         } else {
           setHasDraft(false);
         }
@@ -392,8 +393,8 @@ export default function CollegeProfilePage() {
       } else {
         setErrorMsg(res.error || "Upload failed. Please verify the file format.");
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || "Upload failed.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setUploadingField(null);
       e.target.value = "";
@@ -500,8 +501,8 @@ export default function CollegeProfilePage() {
       } else {
         setErrorMsg(res.error || "Failed to save profile changes.");
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || "An unexpected error occurred while saving profile.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "An unexpected error occurred while saving profile.");
     } finally {
       setIsSaving(false);
     }
@@ -527,8 +528,8 @@ export default function CollegeProfilePage() {
       } else {
         setErrorMsg(res.error || "Failed to save draft.");
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to save draft.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save draft.");
     } finally {
       setIsDraftSaving(false);
     }
@@ -538,6 +539,8 @@ export default function CollegeProfilePage() {
   const handleRestoreDraft = () => {
     if (profile?.draft_profile) {
       const draft = profile.draft_profile;
+      const savedAt = draft._saved_at;
+      if (typeof savedAt === "string") setDraftTimestamp(savedAt);
       setFormData((prev) => ({
         ...prev,
         ...draft,
@@ -559,8 +562,8 @@ export default function CollegeProfilePage() {
       setFormData(originalData);
       setSuccessMsg("Draft discarded. Restored published profile data.");
       setTimeout(() => setSuccessMsg(null), 3000);
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to discard draft.");
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to discard draft.");
     }
   };
 

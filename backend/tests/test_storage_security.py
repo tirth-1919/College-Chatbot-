@@ -65,7 +65,9 @@ async def test_storage_service_authorized_crud_and_path_guards(monkeypatch):
     path = await service.upload_file(ait_id, doc_id, b"%PDF-1.4")
     assert path == f"{ait_id}/{doc_id}.pdf"
     assert await service.get_file_bytes(ait_id, path) == b"%PDF-1.4"
-    url = await service.get_signed_url(ait_id, path, expires_in=999999)
+    with pytest.raises(ValueError, match="expiration must be between 60 and 3600"):
+        await service.get_signed_url(ait_id, path, expires_in=999999)
+    url = await service.get_signed_url(ait_id, path, expires_in=3600)
     assert url == "https://example.supabase.co/signed"
     bucket.create_signed_url.assert_called_once_with(path=path, expires_in=3600)
     assert await service.delete_file(ait_id, path) is True

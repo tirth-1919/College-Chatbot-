@@ -26,7 +26,7 @@ export default function AcademicCataloguePage() {
     const result = await adminApiRequest<Course[]>("/college-admin/academic/courses");
     if (result.success && result.data) setCourses(result.data);
     else setError(result.error || "Could not load catalogue.");
-    const feeResult = await adminApiRequest<any[]>("/college-admin/academic/fees");
+    const feeResult = await adminApiRequest<Fee[]>("/college-admin/academic/fees");
     if (feeResult.success && feeResult.data) setFees(feeResult.data);
     const historyResult = await adminApiRequest<HistoryItem[]>("/college-admin/academic/history?limit=100");
     if (historyResult.success && historyResult.data) setHistory(historyResult.data);
