@@ -308,12 +308,17 @@ class WebsiteCrawlerService:
                         if parsed_content.requires_js
                         else "HTML response contained no usable extracted text."
                     )
+                    detail = (
+                        f"{reason} ({extraction_error})"
+                        if extraction_error and extraction_error != reason
+                        else reason
+                    )
                     async with tenant_session(college_id=college_id) as session:
                         await self._log_event(
                             session,
                             job_id,
                             "WARNING",
-                            f"Content extraction failed for {final_url}: {reason}",
+                            f"Content extraction failed for {final_url}: {detail}",
                             {
                                 "url": final_url,
                                 "http_status": http_status,

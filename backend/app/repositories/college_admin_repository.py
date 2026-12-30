@@ -358,6 +358,27 @@ class CollegeAdminRepository:
         await self.session.flush()
         return job
 
+    async def delete_crawl_jobs_by_status(
+        self,
+        college_id: uuid.UUID,
+        statuses: List[str],
+        source_id: Optional[uuid.UUID] = None,
+    ) -> int:
+        """Deletes crawl jobs matching the given terminal statuses for a college.
+
+        Associated crawl_events cascade-delete; website_pages keep their data
+        with crawl_job_id set to NULL.
+        """
+        stmt = delete(CrawlJob).where(
+            CrawlJob.college_id == college_id,
+            CrawlJob.status.in_(statuses),
+        )
+        if source_id:
+            stmt = stmt.where(CrawlJob.source_id == source_id)
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(result.rowcount or 0)
+
     async def list_crawl_events(self, crawl_job_id: uuid.UUID, limit: int = 50) -> List[CrawlEvent]:
         """Lists log events emitted during crawling."""
         res = await self.session.execute(

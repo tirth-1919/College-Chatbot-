@@ -1021,6 +1021,30 @@ async def list_crawl_jobs(
     )
 
 
+@router.delete(
+    "/crawler/jobs",
+    response_model=APIResponse[Dict[str, int]],
+    summary="Delete all FAILED and CANCELLED crawl jobs for the college",
+)
+async def delete_failed_and_cancelled_crawl_jobs(
+    source_id: Optional[uuid.UUID] = Query(None),
+    ctx: CollegeTenantContext = Depends(get_college_context),
+):
+    """Removes terminal FAILED and CANCELLED crawl job history for this tenant."""
+    repo = CollegeAdminRepository(ctx.session)
+    deleted_count = await repo.delete_crawl_jobs_by_status(
+        ctx.college.id,
+        statuses=["FAILED", "CANCELLED"],
+        source_id=source_id,
+    )
+    await ctx.session.commit()
+    return APIResponse(
+        success=True,
+        message=f"Removed {deleted_count} failed/cancelled crawl job(s)",
+        data={"deleted_count": deleted_count},
+    )
+
+
 @router.get(
     "/crawler/jobs/{job_id}/events",
     response_model=APIResponse[List[CrawlEventResponse]],

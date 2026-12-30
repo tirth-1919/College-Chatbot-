@@ -22,6 +22,7 @@ import {
   Hash,
   Clock,
   Layers,
+  Trash2,
 } from "lucide-react";
 
 export default function CrawlerManagementPage() {
@@ -35,10 +36,13 @@ export default function CrawlerManagementPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [crawlActionError, setCrawlActionError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
+  const [isClearingFailed, setIsClearingFailed] = useState(false);
   const [selectedPage, setSelectedPage] = useState<WebsitePage | null>(null);
   const [onlyStalePages, setOnlyStalePages] = useState(false);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const hasLiveJobs = jobs.some((job) => job.status === "PENDING" || job.status === "RUNNING");
+  const visibleJobs = jobs.filter((job) => job.status !== "FAILED" && job.status !== "CANCELLED");
+  const removableJobCount = jobs.filter((job) => job.status === "FAILED" || job.status === "CANCELLED").length;
 
   const getJobProgress = (job: CrawlJob) => {
     if (job.status === "COMPLETED") return 100;
@@ -101,10 +105,14 @@ export default function CrawlerManagementPage() {
 
       if (jobsRes.success && jobsRes.data) {
         setJobs(jobsRes.data);
-        const runningOrFirst = jobsRes.data.find((j) => j.status === "RUNNING") || jobsRes.data[0];
+        const visible = jobsRes.data.filter((j) => j.status !== "FAILED" && j.status !== "CANCELLED");
+        const runningOrFirst = visible.find((j) => j.status === "RUNNING") || visible[0];
         if (runningOrFirst) {
           setActiveJob(runningOrFirst);
           loadEvents(runningOrFirst.id);
+        } else {
+          setActiveJob(null);
+          setEvents([]);
         }
       }
 
@@ -153,10 +161,14 @@ export default function CrawlerManagementPage() {
         if (failures.length) setLoadError(failures.join(" "));
         if (jobsRes.success && jobsRes.data) {
           setJobs(jobsRes.data);
-          const current = jobsRes.data.find((j) => j.id === activeJob?.id) || jobsRes.data.find((j) => j.status === "RUNNING") || jobsRes.data[0];
+          const visible = jobsRes.data.filter((j) => j.status !== "FAILED" && j.status !== "CANCELLED");
+          const current = visible.find((j) => j.id === activeJob?.id) || visible.find((j) => j.status === "RUNNING") || visible[0];
           if (current) {
             setActiveJob(current);
             loadEvents(current.id);
+          } else {
+            setActiveJob(null);
+            setEvents([]);
           }
         }
         if (pagesRes.success && pagesRes.data) {
@@ -199,6 +211,30 @@ export default function CrawlerManagementPage() {
       }
     } catch (err) {
       console.error(`Failed to ${action} job:`, err);
+    }
+  };
+
+  const handleClearFailedAndCancelled = async () => {
+    if (removableJobCount === 0 || isClearingFailed) return;
+    setIsClearingFailed(true);
+    setCrawlActionError(null);
+    try {
+      const res = await collegeAdminService.deleteFailedAndCancelledCrawlJobs();
+      if (res.success) {
+        if (activeJob && (activeJob.status === "FAILED" || activeJob.status === "CANCELLED")) {
+          setActiveJob(null);
+          setEvents([]);
+        }
+        await fetchData();
+      } else {
+        setCrawlActionError(res.error || "Failed to remove failed and cancelled crawl jobs.");
+      }
+    } catch (err) {
+      setCrawlActionError(
+        err instanceof Error ? err.message : "Failed to remove failed and cancelled crawl jobs."
+      );
+    } finally {
+      setIsClearingFailed(false);
     }
   };
 
@@ -285,20 +321,32 @@ export default function CrawlerManagementPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 id="crawl-progress-heading" className="text-sm font-semibold text-[#F5F5F5]">All Crawl Progress</h2>
-            <p className="text-[11px] text-[#A1A1AA] mt-1">Live status for the latest {jobs.length} crawl jobs. Queued jobs begin progressing when a crawler worker picks them up.</p>
+            <p className="text-[11px] text-[#A1A1AA] mt-1">Live status for the latest {visibleJobs.length} crawl jobs. Queued jobs begin progressing when a crawler worker picks them up.</p>
           </div>
-          <div className="flex flex-wrap gap-2 text-[10px] font-mono">
-            {(["PENDING", "IN_PROGRESS", "RUNNING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"] as const).map((status) => (
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+            {(["PENDING", "IN_PROGRESS", "RUNNING", "PAUSED", "COMPLETED"] as const).map((status) => (
               <span key={status} className="px-2 py-1 rounded-md bg-[#18181B] border border-[#2A2A30] text-[#A1A1AA]">
-                {status} {jobs.filter((job) => job.status === status).length}
+                {status} {visibleJobs.filter((job) => job.status === status).length}
               </span>
             ))}
+            {removableJobCount > 0 && (
+              <button
+                type="button"
+                onClick={handleClearFailedAndCancelled}
+                disabled={isClearingFailed}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 text-[#FCA5A5] hover:bg-[#EF4444]/20 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Delete all FAILED and CANCELLED crawl jobs (keeps extracted pages)"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>{isClearingFailed ? "Clearing..." : `Clear Failed & Cancelled (${removableJobCount})`}</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {jobs.length > 0 ? (
+        {visibleJobs.length > 0 ? (
           <div className="space-y-2">
-            {jobs.map((job) => {
+            {visibleJobs.map((job) => {
               const percent = getJobProgress(job);
               const estimatedRemainingTime = getEstimatedRemainingTime(job);
               const isSelected = activeJob?.id === job.id;

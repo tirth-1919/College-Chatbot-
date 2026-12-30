@@ -9,6 +9,7 @@ calling ``render_page_with_browser`` raises ``RuntimeError`` immediately so the
 caller can apply graceful degradation.
 """
 
+import time
 from urllib.parse import urlparse
 
 try:
@@ -56,20 +57,41 @@ async def render_page_with_browser(url: str, timeout_ms: int = 15000) -> str:
                 "--no-first-run",
                 "--mute-audio",
                 "--renderer-process-limit=1",
-                "--js-flags=--max-old-space-size=128",
+                "--js-flags=--max-old-space-size=192",
             ],
         )
         try:
             page = await browser.new_page()
 
             async def _abort_heavy_assets(route):
-                if route.request.resource_type in {"image", "media", "font", "stylesheet"}:
+                if route.request.resource_type in {"image", "media", "font"}:
                     await route.abort()
                 else:
                     await route.continue_()
 
             await page.route("**/*", _abort_heavy_assets)
-            await page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+            started_at = time.monotonic()
+            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+
+            # Wait for client-side frameworks (React/Vite/Next) to mount real text
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            remaining_ms = max(2000, timeout_ms - elapsed_ms)
+            try:
+                await page.wait_for_function(
+                    "() => (document.body && (document.body.innerText || '').trim().length >= 80)",
+                    timeout=remaining_ms,
+                )
+            except PlaywrightTimeoutError:
+                # Some pages legitimately have short text or slow hydration;
+                # fall back to returning whatever DOM has rendered so far.
+                pass
+
+            # Give late async sections a brief settle window without failing on
+            # persistent analytics/polling sockets.
+            try:
+                await page.wait_for_load_state("networkidle", timeout=2000)
+            except PlaywrightTimeoutError:
+                pass
 
             # Validate that the final URL hasn't escaped to a different domain
             final_url = page.url

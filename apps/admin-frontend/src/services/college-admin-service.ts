@@ -170,6 +170,13 @@ export const collegeAdminService = {
     });
   },
 
+  async deleteFailedAndCancelledCrawlJobs(sourceId?: string) {
+    const qs = sourceId ? `?source_id=${sourceId}` : "";
+    return adminApiRequest<{ deleted_count: number }>(`/college-admin/crawler/jobs${qs}`, {
+      method: "DELETE",
+    });
+  },
+
   async getCrawlEvents(jobId: string) {
     return adminApiRequest<CrawlEvent[]>(`/college-admin/crawler/jobs/${jobId}/events`, {
       forceFresh: true,
