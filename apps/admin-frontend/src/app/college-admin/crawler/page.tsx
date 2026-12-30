@@ -50,7 +50,7 @@ export default function CrawlerManagementPage() {
     if (total === 0) return 0;
     const processed = Math.max(0, job.pages_crawled) + Math.max(0, job.pages_failed);
     const percent = Math.min(100, Math.round((processed / total) * 100));
-    return job.status === "RUNNING" ? Math.min(95, percent) : percent;
+    return job.status === "RUNNING" ? Math.min(99, percent) : percent;
   };
 
   const getPageName = (page: WebsitePage) => {

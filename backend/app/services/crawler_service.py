@@ -419,14 +419,14 @@ class WebsiteCrawlerService:
         stale_pages_marked = 0
         async with tenant_session(college_id=college_id) as session:
             final_job = await session.get(CrawlJob, job_id)
-            final_status = "FAILED" if pages_failed > 0 or pages_crawled == 0 else "COMPLETED"
+            final_status = "FAILED" if pages_crawled == 0 else "COMPLETED"
             failure_reason = None
             if final_status == "FAILED":
                 failure_reason = (
                     f"Crawl produced no usable pages ({pages_failed} page failures)."
-                    if pages_crawled == 0
-                    else f"Crawl finished with {pages_failed} failed page(s)."
                 )
+            elif pages_failed > 0:
+                failure_reason = f"Crawl finished with {pages_failed} failed page(s)."
             if lease_token and lease_token != "test":
                 completed = await session.execute(text("""
                     UPDATE crawl_jobs
