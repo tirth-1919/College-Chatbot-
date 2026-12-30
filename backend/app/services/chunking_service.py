@@ -74,7 +74,10 @@ class SemanticChunkerService:
 
             for text_fragment in sub_chunks:
                 clean_fragment = text_fragment.strip()
-                if len(clean_fragment) < 40:  # Skip trivial fragments
+                # Keep short but meaningful course codes, list items, and table
+                # rows. Empty fragments have already been excluded by the
+                # normalizer and section splitter.
+                if not clean_fragment:
                     continue
 
                 # Classify chunk

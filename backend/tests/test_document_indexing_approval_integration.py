@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.api.v1.college_admin import CollegeTenantContext, approve_document
 from app.database.session import tenant_session
-from app.models.document import Document, DocumentPage
+from app.models.document import Document, DocumentPage, DocumentParagraph
 from app.models.knowledge import KnowledgeChunk
 from app.services.durable_jobs import (
     claim_document_indexing,
@@ -56,12 +56,20 @@ async def _create_document(
             category="GENERAL",
         ))
         if with_page:
+            page_id = uuid.uuid4()
             session.add(DocumentPage(
-                id=uuid.uuid4(),
+                id=page_id,
                 document_id=document_id,
                 college_id=college_id,
                 page_number=1,
                 extracted_text=_PAGE_TEXT,
+            ))
+            session.add(DocumentParagraph(
+                id=uuid.uuid4(),
+                page_id=page_id,
+                document_id=document_id,
+                paragraph_index=0,
+                paragraph_text=_PAGE_TEXT,
             ))
         if with_staged_chunk:
             session.add(KnowledgeChunk(
@@ -74,7 +82,7 @@ async def _create_document(
                 content_hash=content_hash,
                 chunk_text="Previously staged content",
                 chunk_metadata={},
-                embedding=None,
+                embedding=[0.125] * 768,
                 status="PENDING_REVIEW",
                 is_active=False,
             ))
@@ -261,7 +269,7 @@ async def test_approval_rejects_a_claimed_indexing_lease_before_index_starts():
 
 
 @pytest.mark.asyncio
-async def test_stale_indexer_cannot_write_after_document_approval():
+async def test_stale_indexer_cannot_write_after_approval_is_rejected():
     assert verify_safety_guard().get("status") == "SAFE"
     college_id = uuid.UUID(AIT_COLLEGE_ID)
     document_id, content_hash = await _create_document(college_id)
@@ -275,17 +283,19 @@ async def test_stale_indexer_cannot_write_after_document_approval():
                    SET lease_expires_at=NOW() - INTERVAL '1 second'
                  WHERE id=:document_id AND college_id=:college_id
             """), {"document_id": document_id, "college_id": college_id})
-        await _approve(document_id, college_id)
+        with pytest.raises(HTTPException) as approval_error:
+            await _approve(document_id, college_id)
+        assert approval_error.value.status_code == 409
 
         async def stale_embedding(_text):
             return [0.25] * 768
 
         stale_embedding.content_hash = content_hash
-        with pytest.raises(RuntimeError, match="no longer available for indexing"):
+        with pytest.raises(RuntimeError, match="lease ownership was lost"):
             await _index_document(document_id, college_id, token, stale_embedding)
 
         state = await _document_state(admin_engine, document_id, college_id)
-        assert state.processing_status == "COMPLETED"
+        assert state.processing_status == "INDEXING"
         assert await _chunk_state(admin_engine, document_id, college_id) == []
     finally:
         await _cleanup_document(admin_engine, document_id, college_id)
@@ -297,7 +307,7 @@ async def test_normal_approval_publishes_all_staged_chunks():
     assert verify_safety_guard().get("status") == "SAFE"
     college_id = uuid.UUID(AIT_COLLEGE_ID)
     document_id, _ = await _create_document(
-        college_id, with_page=False, with_staged_chunk=True
+        college_id, with_page=True, with_staged_chunk=True
     )
     admin_engine = create_async_engine(ASYNC_ADMIN_URL, pool_pre_ping=True)
     try:
@@ -308,6 +318,24 @@ async def test_normal_approval_publishes_all_staged_chunks():
         assert [(row.status, row.is_active) for row in chunks] == [
             ("PUBLISHED", True)
         ]
+    finally:
+        await _cleanup_document(admin_engine, document_id, college_id)
+        await admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_approval_rejects_completed_upload_with_no_pages_or_chunks():
+    assert verify_safety_guard().get("status") == "SAFE"
+    college_id = uuid.UUID(AIT_COLLEGE_ID)
+    document_id, _ = await _create_document(college_id, with_page=False)
+    admin_engine = create_async_engine(ASYNC_ADMIN_URL, pool_pre_ping=True)
+    try:
+        with pytest.raises(HTTPException) as approval_error:
+            await _approve(document_id, college_id)
+        assert approval_error.value.status_code == 409
+        state = await _document_state(admin_engine, document_id, college_id)
+        assert state.processing_status == "PENDING_REVIEW"
+        assert await _chunk_state(admin_engine, document_id, college_id) == []
     finally:
         await _cleanup_document(admin_engine, document_id, college_id)
         await admin_engine.dispose()

@@ -274,7 +274,33 @@ def test_pdf_processor_extracts_real_page_text_headings_and_table_cells():
     assert extracted["pages"][0].page_number == 1
     assert "## Admission Requirements" in extracted["pages"][0].extracted_text
     assert "Required documents include transcripts" in extracted["pages"][0].extracted_text
+
+
+def test_chunker_keeps_short_useful_subject_fragments():
+    from app.services.chunking_service import chunker_service
+
+    chunks = chunker_service.chunk_content(
+        "CS101\n\nCredits: 2\n\nSemester 1",
+        page_number=1,
+        default_heading="Subject List",
+    )
+
+    assert len(chunks) == 1
+    assert "CS101" in chunks[0].chunk_text
+    assert "Credits: 2" in chunks[0].chunk_text
+    assert "Semester 1" in chunks[0].chunk_text
     assert format_table_cells_to_markdown([["Program", "Seats"], ["Engineering", "60"]]).count("|") > 0
+
+
+def test_short_table_page_is_valid_extraction_evidence():
+    from app.services.document_service import DocumentProcessingService
+
+    page = SimpleNamespace(
+        extracted_text="",
+        tables_markdown=["| Code | Subject |\n| --- | --- |\n| CS101 | Physics |"],
+    )
+
+    assert DocumentProcessingService._page_has_content(page) is True
 
 
 def _pdf_with_pages(
@@ -385,7 +411,7 @@ async def test_document_processing_saves_ordered_paragraphs_and_indexes_before_r
         processing_status="QUEUED",
     )
     extracted_page = SimpleNamespace(
-        page_number=2,
+        page_number=1,
         extracted_text=(
             "## Admissions\n\nApplicants must complete the admission application online.\n\n"
             "The original transcripts must be submitted during verification."
@@ -404,10 +430,17 @@ async def test_document_processing_saves_ordered_paragraphs_and_indexes_before_r
     initial_session.execute = AsyncMock()
     initial_session.commit = AsyncMock()
     page_session = MagicMock()
-    page_session.execute = AsyncMock()
+    persisted_page = SimpleNamespace(page_number=1, id=uuid.uuid4())
+    page_query_result = MagicMock()
+    page_query_result.scalars.return_value.all.return_value = [persisted_page]
+    page_session.execute = AsyncMock(return_value=page_query_result)
     page_session.scalar = AsyncMock(return_value=document_id)
     page_session.get = AsyncMock(return_value=document)
     page_session.commit = AsyncMock()
+    verify_session = MagicMock()
+    verify_session.execute = AsyncMock(return_value=page_query_result)
+    verify_session.scalar = AsyncMock(return_value=3)
+    verify_session.commit = AsyncMock()
     indexing_status_session = MagicMock()
     indexing_status_session.get = AsyncMock(return_value=document)
     indexing_status_session.scalar = AsyncMock(return_value=False)
@@ -421,6 +454,7 @@ async def test_document_processing_saves_ordered_paragraphs_and_indexes_before_r
     sessions = [
         initial_session,
         page_session,
+        verify_session,
         indexing_status_session,
         indexing_session,
         final_session,

@@ -191,3 +191,62 @@ async def test_process_document_pages_validates_768_dim_embeddings_and_persists_
     assert all(len(c.embedding) == 768 for c in chunks)
     assert _is_valid_embedding([0.01] * 768) is True
     assert _is_valid_embedding([0.01] * 512) is False
+
+
+@pytest.mark.asyncio
+async def test_invalid_embedding_fails_indexing_without_committing_a_chunk():
+    college_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    document = Document(
+        id=doc_id, college_id=college_id, uploaded_by_user_id=None,
+        original_filename="short-subject-list.pdf", storage_path="test/doc.pdf",
+        mime_type="application/pdf", file_size_bytes=100, total_pages=1,
+        checksum_sha256="d" * 64, processing_status="INDEXING", category="GENERAL",
+    )
+    page = DocumentPage(
+        id=uuid.uuid4(), document_id=doc_id, college_id=college_id,
+        page_number=1, extracted_text="Subject List\n\nCS101\n\nCredits: 2",
+    )
+    processed_chunk = type("Chunk", (), {
+        "chunk_text": "Subject List and course details are listed for the academic term.",
+        "content_hash": "invalid-vector-fixture",
+        "category": "ACADEMICS",
+        "heading": "Subject List",
+        "source_url": None,
+        "page_number": 1,
+        "metadata": {},
+    })()
+    state_result = MagicMock()
+    state_result.one_or_none.return_value = MagicMock(
+        processing_status="INDEXING", lease_owner=None, lease_active=False,
+    )
+    document_result = MagicMock()
+    document_result.scalar_one_or_none.return_value = document
+    pages_result = MagicMock()
+    pages_result.scalars.return_value.all.return_value = [page]
+    empty_result = MagicMock()
+    empty_result.all.return_value = []
+    empty_result.scalar_one_or_none.return_value = None
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[
+        state_result, document_result, pages_result, empty_result, empty_result,
+    ])
+    added = []
+    session.add = MagicMock(side_effect=added.append)
+
+    with (
+        patch("app.services.durable_jobs.lock_document_workflow", new_callable=AsyncMock),
+        patch("app.services.knowledge_service.chunker_service.chunk_content", return_value=[processed_chunk]),
+        patch("app.services.knowledge_service.classifier_service.classify_text", return_value=("ACADEMICS", None, None)),
+        patch("app.services.knowledge_service.embedding_service") as embeddings,
+    ):
+        embeddings.DIMENSION = 768
+        embeddings.model_name = "gemini-embedding-001"
+        embeddings.get_embedding = AsyncMock(return_value=[0.1] * 512)
+        with pytest.raises(RuntimeError, match="invalid dimension"):
+            await knowledge_service.process_document_pages(
+                college_id=college_id, document_id=doc_id, session=session,
+            )
+
+    assert not any(isinstance(item, KnowledgeChunk) for item in added)
+    session.commit.assert_not_awaited()

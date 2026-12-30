@@ -15,7 +15,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import tenant_session
@@ -38,6 +38,18 @@ class DocumentProcessingService:
             for paragraph in re.split(r"\n\s*\n", page_text)
             if paragraph.strip()
         ]
+
+    @staticmethod
+    def _page_has_content(page: Any) -> bool:
+        """Return whether extracted page text or table cells are reviewable."""
+        page_text = (getattr(page, "extracted_text", None) or "").strip()
+        raw_tables = getattr(page, "tables_markdown", None) or []
+        if isinstance(raw_tables, str):
+            raw_tables = [raw_tables]
+        table_text = "\n".join(
+            str(table).strip() for table in raw_tables if str(table).strip()
+        )
+        return bool(page_text or table_text)
 
     async def register_and_upload(
         self,
@@ -202,11 +214,7 @@ class DocumentProcessingService:
             total_pages = extraction_res["total_pages"]
             pages_list = extraction_res["pages"]
             ocr_applied = extraction_res["ocr_applied"]
-            if not pages_list or not any(
-                len((getattr(page, "extracted_text", None) or "").strip()) >= 40
-                or len((getattr(page, "tables_markdown", None) or "").strip()) >= 20
-                for page in pages_list
-            ):
+            if not pages_list or not any(self._page_has_content(page) for page in pages_list):
                 raise ValueError("PDF extraction produced no usable page evidence.")
             if total_pages and len(pages_list) != total_pages:
                 raise ValueError(
@@ -299,6 +307,40 @@ class DocumentProcessingService:
 
                 await session.commit()
 
+                # Do not advance to INDEXING unless the page and paragraph rows
+                # committed for every extracted page. This catches persistence
+                # or tenant-scope mistakes before the next stage can succeed.
+                async with tenant_session(college_id=college_id) as verify_session:
+                    persisted_pages = list((await verify_session.execute(
+                        select(DocumentPage)
+                        .where(
+                            DocumentPage.document_id == document_id,
+                            DocumentPage.college_id == college_id,
+                        )
+                        .order_by(DocumentPage.page_number)
+                    )).scalars().all())
+                    expected_paragraphs = sum(
+                        len(self._split_paragraphs(page.extracted_text)) for page in pages_list
+                    )
+                    persisted_paragraph_count = await verify_session.scalar(
+                        select(func.count(DocumentParagraph.id)).where(
+                            DocumentParagraph.document_id == document_id,
+                            DocumentParagraph.page_id.in_([page.id for page in persisted_pages]),
+                        )
+                    )
+                expected_page_numbers = list(range(1, total_pages + 1))
+                actual_page_numbers = [page.page_number for page in persisted_pages]
+                if actual_page_numbers != expected_page_numbers:
+                    raise RuntimeError(
+                        "Page persistence verification failed: expected page numbers "
+                        f"{expected_page_numbers}, found {actual_page_numbers}."
+                    )
+                if int(persisted_paragraph_count or 0) != expected_paragraphs:
+                    raise RuntimeError(
+                        "Paragraph persistence verification failed: expected "
+                        f"{expected_paragraphs}, found {int(persisted_paragraph_count or 0)}."
+                    )
+
             # Keep extraction and indexing in one background job. Knowledge chunks
             # are staged for review; publication remains an explicit admin action.
             from app.services.knowledge_service import knowledge_service
@@ -358,9 +400,14 @@ class DocumentProcessingService:
                         await session.commit()
 
             logger.info(
-                "Document %s successfully processed. Total pages: %s (OCR applied: %s)",
+                "Document %s reached review: pages=%s paragraphs=%s chunks_created=%s "
+                "chunks_skipped=%s facts_created=%s OCR_applied=%s",
                 document_id,
                 total_pages,
+                sum(len(self._split_paragraphs(page.extracted_text)) for page in pages_list),
+                indexing_result["chunks_created"],
+                indexing_result["chunks_skipped"],
+                indexing_result.get("facts_created", 0),
                 ocr_applied,
             )
             return {

@@ -64,6 +64,52 @@ async def test_upload_pdf_document_success():
         mock_register.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_duplicate_pdf_upload_reuses_existing_document_without_upload_or_dispatch():
+    from app.services.document_service import document_service
+    from app.services.storage_service import document_storage_service
+    from app.services.pdf_validator import validate_pdf_file
+    from app.models.document import Document
+
+    college_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    pdf_bytes = _valid_pdf_bytes()
+    checksum = validate_pdf_file(
+        file_bytes=pdf_bytes,
+        original_filename="duplicate.pdf",
+        declared_mime_type="application/pdf",
+    )["checksum_sha256"]
+    existing = Document(
+        id=uuid.uuid4(), college_id=college_id, uploaded_by_user_id=user_id,
+        original_filename="duplicate.pdf", storage_path=f"{college_id}/existing.pdf",
+        mime_type="application/pdf", file_size_bytes=len(pdf_bytes), total_pages=1,
+        checksum_sha256=checksum, processing_status="PENDING_REVIEW", category="GENERAL",
+    )
+    query_result = MagicMock()
+    query_result.scalar_one_or_none.return_value = existing
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=query_result)
+    context = AsyncMock()
+    context.__aenter__ = AsyncMock(return_value=session)
+    context.__aexit__ = AsyncMock(return_value=False)
+
+    with (
+        patch("app.services.document_service.tenant_session", return_value=context),
+        patch.object(document_storage_service, "upload_file", new_callable=AsyncMock) as upload,
+    ):
+        returned, is_duplicate = await document_service.register_and_upload(
+            college_id=college_id,
+            user_id=user_id,
+            file_bytes=pdf_bytes,
+            original_filename="duplicate.pdf",
+        )
+
+    assert returned.id == existing.id
+    assert is_duplicate is True
+    upload.assert_not_awaited()
+    session.add.assert_not_called()
+
+
 # Test 2: upload_pdf_document — storage upload fails → no DB record (rollback)
 @pytest.mark.asyncio
 async def test_upload_pdf_document_storage_failure_no_db_record():

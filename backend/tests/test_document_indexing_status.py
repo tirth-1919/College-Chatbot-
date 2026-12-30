@@ -34,8 +34,11 @@ async def test_document_processing_persists_indexing_and_review_states():
     )
     session = MagicMock()
     session.get = AsyncMock(return_value=document)
-    session.execute = AsyncMock()
-    session.scalar = AsyncMock(side_effect=[False, document_id, False])
+    persisted_page = SimpleNamespace(page_number=1, id=uuid.uuid4())
+    page_result = MagicMock()
+    page_result.scalars.return_value.all.return_value = [persisted_page]
+    session.execute = AsyncMock(return_value=page_result)
+    session.scalar = AsyncMock(side_effect=[False, document_id, 1, False])
     session.commit = AsyncMock()
     session.add = MagicMock()
 

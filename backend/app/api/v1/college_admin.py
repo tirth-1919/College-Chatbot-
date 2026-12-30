@@ -7,6 +7,7 @@ can only inspect, crawl, upload, review, and configure their assigned institutio
 import os
 import hashlib
 import logging
+import re
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone
@@ -20,7 +21,7 @@ from app.database.session import get_db, set_rls_context
 from app.models.college import College
 from app.models.user import User
 from app.models.website import WebsiteSource, CrawlJob, CrawlEvent, WebsitePage
-from app.models.document import Document, DocumentPage
+from app.models.document import Document, DocumentPage, DocumentParagraph
 from app.models.knowledge import (
     KnowledgeChunk, KnowledgeReview, ExtractedFact,
     UnansweredQuestionReview, UnansweredQuestionReviewHistory,
@@ -51,6 +52,7 @@ from app.tasks.knowledge_tasks import (
     dispatch_document_knowledge_processing,
 )
 from app.services.knowledge_service import knowledge_service
+from app.services.knowledge_service import _is_valid_embedding
 from app.services.analytics_service import analytics_service
 from app.services.embedding_service import embedding_service
 from app.services.rag_service import rag_service
@@ -106,6 +108,72 @@ from app.schemas.college_admin import (
 
 router = APIRouter(prefix="/college-admin", tags=["College Administration Workspace"])
 logger = logging.getLogger(__name__)
+
+
+async def _document_is_ready_for_approval(
+    session: AsyncSession, college_id: uuid.UUID, doc: Document
+) -> tuple[bool, str, list[KnowledgeChunk]]:
+    """Validate persisted extraction and vector indexing before publication."""
+    pages_result = await session.execute(
+        select(DocumentPage)
+        .where(
+            DocumentPage.document_id == doc.id,
+            DocumentPage.college_id == college_id,
+        )
+        .order_by(DocumentPage.page_number)
+    )
+    pages = list(pages_result.scalars().all())
+    if doc.total_pages < 1 or len(pages) != doc.total_pages:
+        return False, (
+            f"Expected {doc.total_pages} extracted pages, found {len(pages)}. "
+            "Document processing must finish before approval."
+        ), []
+
+    expected_paragraphs = {
+        page.id: [
+            paragraph.strip()
+            for paragraph in re.split(r"\n\s*\n", page.extracted_text or "")
+            if paragraph.strip()
+        ]
+        for page in pages
+    }
+    paragraph_result = await session.execute(
+        select(DocumentParagraph)
+        .where(
+            DocumentParagraph.document_id == doc.id,
+            DocumentParagraph.page_id.in_(list(expected_paragraphs)),
+        )
+        .order_by(DocumentParagraph.page_id, DocumentParagraph.paragraph_index)
+    )
+    paragraphs_by_page: dict[uuid.UUID, list[str]] = {
+        page_id: [] for page_id in expected_paragraphs
+    }
+    for paragraph in paragraph_result.scalars().all():
+        paragraphs_by_page.setdefault(paragraph.page_id, []).append(paragraph.paragraph_text)
+    if any(paragraphs_by_page[page_id] != expected for page_id, expected in expected_paragraphs.items()):
+        return False, "Persisted paragraph records do not match extracted page text.", []
+
+    chunk_result = await session.execute(
+        select(KnowledgeChunk).where(
+            KnowledgeChunk.college_id == college_id,
+            KnowledgeChunk.source_type == "PDF",
+            KnowledgeChunk.source_id == doc.id,
+        )
+    )
+    chunks = list(chunk_result.scalars().all())
+    if not chunks:
+        return False, "No indexed knowledge chunks exist for this document.", []
+    invalid = [
+        chunk for chunk in chunks
+        if chunk.status not in {"PENDING_REVIEW", "APPROVED"}
+        or not _is_valid_embedding(chunk.embedding)
+    ]
+    if invalid:
+        return False, (
+            f"{len(invalid)} knowledge chunk(s) are not review-ready or do not "
+            f"have a valid {embedding_service.DIMENSION}-dimensional embedding."
+        ), []
+    return True, "", chunks
 
 
 def _require_celery_workers() -> None:
@@ -1331,19 +1399,31 @@ async def approve_document(
             detail="Document work is in progress. Retry approval after processing completes.",
         )
 
+    if doc.processing_status != "PENDING_REVIEW":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Document is {doc.processing_status}; only fully indexed documents "
+                "in PENDING_REVIEW can be approved."
+            ),
+        )
+
+    ready, reason, chunks = await _document_is_ready_for_approval(
+        ctx.session, college.id, doc
+    )
+    if not ready:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Document cannot be approved: {reason}",
+        )
+
     doc.processing_status = "COMPLETED"
     doc.failure_reason = None
     doc.lease_owner = None
     doc.lease_expires_at = None
     doc.updated_at = datetime.now(timezone.utc)
 
-    # Approve and publish all knowledge chunks associated with this document
-    chunks_stmt = select(KnowledgeChunk).where(
-        KnowledgeChunk.college_id == college.id,
-        KnowledgeChunk.source_id == document_id,
-    )
-    result = await ctx.session.execute(chunks_stmt)
-    chunks = result.scalars().all()
+    # Explicit admin approval is the only operation that publishes these chunks.
     for chunk in chunks:
         chunk.status = "PUBLISHED"
         chunk.is_active = True
@@ -1387,9 +1467,7 @@ async def bulk_approve_documents(
     candidate_result = await ctx.session.execute(
         select(Document.id).where(
             Document.college_id == college.id,
-            Document.processing_status.in_(
-                ["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]
-            ),
+            Document.processing_status == "PENDING_REVIEW",
         ).order_by(Document.id)
     )
     candidate_ids = list(candidate_result.scalars().all())
@@ -1406,9 +1484,7 @@ async def bulk_approve_documents(
             .where(
                 Document.college_id == college.id,
                 Document.id.in_(locked_ids),
-                Document.processing_status.in_(
-                    ["PENDING_REVIEW", "PROCESSING", "QUEUED", "UPLOADED"]
-                ),
+                Document.processing_status == "PENDING_REVIEW",
                 or_(
                     Document.lease_owner.is_(None),
                     Document.lease_expires_at.is_(None),
@@ -1423,26 +1499,33 @@ async def bulk_approve_documents(
     else:
         docs = []
 
-    doc_ids = [d.id for d in docs]
-    for d in docs:
-        d.processing_status = "COMPLETED"
-        d.failure_reason = None
-        d.lease_owner = None
-        d.lease_expires_at = None
-        d.updated_at = datetime.now(timezone.utc)
+    ready_docs: list[Document] = []
+    chunks_by_document: dict[uuid.UUID, list[KnowledgeChunk]] = {}
+    skipped_documents = 0
+    for doc in docs:
+        ready, _reason, chunks = await _document_is_ready_for_approval(
+            ctx.session, college.id, doc
+        )
+        if ready:
+            ready_docs.append(doc)
+            chunks_by_document[doc.id] = chunks
+        else:
+            skipped_documents += 1
 
+    doc_ids = [d.id for d in ready_docs]
     chunks_count = 0
     if doc_ids:
-        chunks_stmt = select(KnowledgeChunk).where(
-            KnowledgeChunk.college_id == college.id,
-            KnowledgeChunk.source_id.in_(doc_ids),
-        )
-        c_result = await ctx.session.execute(chunks_stmt)
-        for chunk in c_result.scalars().all():
-            chunk.status = "PUBLISHED"
-            chunk.is_active = True
-            chunk.updated_at = datetime.now(timezone.utc)
-            chunks_count += 1
+        for d in ready_docs:
+            d.processing_status = "COMPLETED"
+            d.failure_reason = None
+            d.lease_owner = None
+            d.lease_expires_at = None
+            d.updated_at = datetime.now(timezone.utc)
+            for chunk in chunks_by_document[d.id]:
+                chunk.status = "PUBLISHED"
+                chunk.is_active = True
+                chunk.updated_at = datetime.now(timezone.utc)
+                chunks_count += 1
 
         facts_stmt = select(ExtractedFact).where(
             ExtractedFact.college_id == college.id,
@@ -1456,8 +1539,15 @@ async def bulk_approve_documents(
     await ctx.session.commit()
     return APIResponse(
         success=True,
-        message=f"Approved {len(docs)} documents and published {chunks_count} knowledge chunks.",
-        data={"approved_documents": len(docs), "published_chunks": chunks_count},
+        message=(
+            f"Approved {len(ready_docs)} documents and published {chunks_count} "
+            f"knowledge chunks; skipped {skipped_documents} documents that failed readiness checks."
+        ),
+        data={
+            "approved_documents": len(ready_docs),
+            "published_chunks": chunks_count,
+            "skipped_documents": skipped_documents,
+        },
     )
 
 
