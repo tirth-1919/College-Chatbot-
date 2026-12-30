@@ -33,6 +33,7 @@ export default function CrawlerManagementPage() {
   const [pages, setPages] = useState<WebsitePage[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [crawlActionError, setCrawlActionError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [selectedPage, setSelectedPage] = useState<WebsitePage | null>(null);
   const [onlyStalePages, setOnlyStalePages] = useState(false);
@@ -172,14 +173,17 @@ export default function CrawlerManagementPage() {
   const handleStartCrawl = async () => {
     if (!selectedSourceId) return;
     setIsStarting(true);
+    setCrawlActionError(null);
     try {
       const res = await collegeAdminService.startCrawl(selectedSourceId);
       if (res.success && res.data) {
         setActiveJob(res.data);
-        fetchData();
+        void fetchData();
+      } else {
+        setCrawlActionError(res.error || "The crawl could not be queued.");
       }
     } catch (err) {
-      console.error("Failed to dispatch crawl:", err);
+      setCrawlActionError(err instanceof Error ? err.message : "The crawl could not be started.");
     } finally {
       setIsStarting(false);
     }
@@ -214,7 +218,13 @@ export default function CrawlerManagementPage() {
 
         {loadError && (
           <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
-            Crawler data could not be fully loaded: {loadError}
+            Crawler status could not be fully loaded: {loadError}
+          </div>
+        )}
+
+        {crawlActionError && (
+          <div role="alert" className="p-3 rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 text-xs text-[#FCA5A5]">
+            Crawl could not start: {crawlActionError}
           </div>
         )}
 

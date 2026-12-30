@@ -36,6 +36,15 @@ ENV PATH="/home/appuser/.local/bin:$PATH"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV SERVICE_HEALTH_PATH=/api/v1/health
+ENV PYTHONPATH=/home/appuser/.local/lib/python3.11/site-packages
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+# Playwright's Python package does not include browser binaries. Install the
+# matching Linux libraries and Chromium headless shell into the shared runtime
+# image used by both the API and crawler worker.
+RUN python -m playwright install-deps chromium \
+    && python -m playwright install chromium --only-shell \
+    && chmod -R a+rX /ms-playwright
 
 # Render's health probes reach the worker through the container network.
 ENV WORKER_HTTP_HOST=0.0.0.0
