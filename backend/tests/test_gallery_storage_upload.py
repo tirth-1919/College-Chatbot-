@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import uuid
 
 import pytest
+from fastapi import HTTPException
 from PIL import Image
 from starlette.datastructures import UploadFile
 
@@ -74,4 +75,36 @@ async def test_gallery_upload_rejects_non_image_before_cloud_call(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await upload_gallery_image(file, "Bad", "OTHER", None, None, None, context)
     assert exc.value.status_code == 400
+    upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gallery_upload_rejects_crafted_int32_tiff_before_storage(monkeypatch):
+    image = Image.new("I", (1, 1))
+    image.putpixel((0, 0), -(2**31))
+    stream = BytesIO()
+    image.save(stream, format="TIFF")
+    image.close()
+
+    upload = AsyncMock()
+    monkeypatch.setattr("app.api.v1.academic_admin.document_storage_service.upload_gallery_image", upload)
+    context = SimpleNamespace(
+        college=SimpleNamespace(id=uuid.uuid4()),
+        user=SimpleNamespace(id=uuid.uuid4()),
+        session=_Session(),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await upload_gallery_image(
+            UploadFile(filename="crafted-int32.tiff", file=BytesIO(stream.getvalue())),
+            "Crafted TIFF",
+            "OTHER",
+            None,
+            None,
+            None,
+            context,
+        )
+
+    assert exc.value.status_code == 400
+    assert "PNG, JPEG, and WebP" in exc.value.detail
     upload.assert_not_awaited()

@@ -22,6 +22,7 @@ WINDOWS_TESSERACT_PATHS = [
 ]
 OCR_CALL_TIMEOUT_SECONDS = 60
 OCR_CALL_TIMEOUT_SECONDS = 60
+MAX_OCR_PIXELS = 16_000_000
 
 
 class TesseractOCREngine:
@@ -130,6 +131,22 @@ class TesseractOCREngine:
     def process_pixmap(self, pixmap, lang: Optional[str] = None) -> Dict[str, Any]:
         """Converts PyMuPDF Pixmap to PIL Image and executes OCR."""
         try:
+            width = getattr(pixmap, "width", None)
+            height = getattr(pixmap, "height", None)
+            if (
+                not isinstance(width, int)
+                or not isinstance(height, int)
+                or width <= 0
+                or height <= 0
+                or width * height > MAX_OCR_PIXELS
+            ):
+                return {
+                    "text": "",
+                    "confidence": 0.0,
+                    "word_count": 0,
+                    "error": f"OCR raster exceeds the {MAX_OCR_PIXELS}-pixel safety limit.",
+                }
+
             import importlib
             image_module = importlib.import_module("PIL.Image")
 

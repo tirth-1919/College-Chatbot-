@@ -6,15 +6,41 @@ pdfplumber for structured tabular grid parsing, and Tesseract for scanned page O
 
 import io
 import logging
+import math
 import re
 import statistics
 from typing import Any, Dict, List, Optional
 
-from app.services.ocr_service import ocr_engine
+from app.services.ocr_service import MAX_OCR_PIXELS, ocr_engine
 
 logger = logging.getLogger("college_chatbot.pdf_processor")
 
 MIN_TEXT_THRESHOLD_FOR_OCR = 50  # Characters below which a page is treated as scanned
+OCR_BASE_DPI = 200
+OCR_MIN_DPI = 72
+
+
+def _safe_ocr_dpi(page_rect) -> Optional[int]:
+    """Choose an OCR DPI that keeps the raster under the pixel budget."""
+    try:
+        width_points = float(page_rect.width)
+        height_points = float(page_rect.height)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if (
+        not math.isfinite(width_points)
+        or not math.isfinite(height_points)
+        or width_points <= 0
+        or height_points <= 0
+    ):
+        return None
+
+    base_pixels = width_points * height_points * (OCR_BASE_DPI / 72) ** 2
+    if base_pixels <= MAX_OCR_PIXELS:
+        return OCR_BASE_DPI
+
+    safe_dpi = math.floor(OCR_BASE_DPI * math.sqrt(MAX_OCR_PIXELS / base_pixels))
+    return safe_dpi if safe_dpi >= OCR_MIN_DPI else None
 
 
 class ExtractedPageData:
@@ -210,18 +236,25 @@ class PDFProcessor:
             # 4. OCR for Scanned Pages
             if is_scanned and enable_ocr:
                 try:
-                    pix = page.get_pixmap(dpi=200)
-                    ocr_res = ocr_engine.process_pixmap(pix)
-                    ocr_text = ocr_res.get("text", "").strip()
-                    ocr_error = ocr_res.get("error")
+                    ocr_dpi = _safe_ocr_dpi(page.rect)
+                    if ocr_dpi is None:
+                        logger.warning(
+                            "OCR skipped on page %s because its dimensions exceed the safe raster budget",
+                            page_num,
+                        )
+                    else:
+                        pix = page.get_pixmap(dpi=ocr_dpi)
+                        ocr_res = ocr_engine.process_pixmap(pix)
+                        ocr_text = ocr_res.get("text", "").strip()
+                        ocr_error = ocr_res.get("error")
 
-                    if ocr_text and not ocr_error:
-                        full_text = ocr_text
-                        ocr_applied = True
-                        any_ocr_applied = True
-                        ocr_confidence = ocr_res.get("confidence")
-                    elif ocr_error:
-                        logger.warning("OCR attempt on page %s failed: %s", page_num, ocr_error)
+                        if ocr_text and not ocr_error:
+                            full_text = ocr_text
+                            ocr_applied = True
+                            any_ocr_applied = True
+                            ocr_confidence = ocr_res.get("confidence")
+                        elif ocr_error:
+                            logger.warning("OCR attempt on page %s failed: %s", page_num, ocr_error)
                 except Exception as ocr_err:
                     logger.warning("OCR attempt on page %s failed: %s", page_num, str(ocr_err))
 
